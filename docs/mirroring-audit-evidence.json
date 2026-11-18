@@ -101,7 +101,7 @@
     "tools/check_mirroring_audit.py": "f1cefe07f3374185f9e9b393294daa99f599ce1c18832693d8de019b13062fff",
     "tools/quality-baseline.json": "786840907d57036341f82d37d7d625b0872aaa5b4972ce8dad0b04578049958d",
     "tools/validate.py": "b29f49b6ae71b4427328df21ee855f9ac809ea452af9729a3d1f5ada5695118a",
-    "validation-partitions.json": "6d62dd877337dd4f11912dc5dd5b6f77282101903060f39a2e78ca53ae3c7a73"
+    "validation-partitions.json": "c2a95934a3a3e2f8193ed8e056b184b632e90e3224e68c5a7014095839f69197"
   },
   "optional_static_checks": {
     "commands": [
