@@ -128,8 +128,7 @@
     "tools/quality-baseline.json",
     "tools/quality-node/package-lock.json",
     "upstream/pins.json",
-    "upstream/requirements.txt",
-    "upstream/requirements-linux-x64.lock"
+    "upstream/requirements.txt"
   ],
   "artifact_paths": [],
   "profiling": {
