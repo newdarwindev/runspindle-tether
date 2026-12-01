@@ -1,9 +1,15 @@
 """Original upstream SQLModel/SQLite, synthetic provider; no application startup."""
 
 import asyncio
+from contextlib import closing
 import dataclasses
 import importlib
+import json
 import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from typing import Any
@@ -54,7 +60,7 @@ class OutboxTests(unittest.IsolatedAsyncioTestCase):
         async def observe(action: VerifiedAction, payload: object) -> str:
             return self.outcome
 
-        self.box = Outbox(lambda _: self.allowed, observe)
+        self.box = Outbox(lambda _: self.allowed, observe, require_clean=lambda _: None)
 
     def tearDown(self) -> None:
         upstream_db.reset_engine()
@@ -81,12 +87,127 @@ class OutboxTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await self.box(self.action, self.payload, route), "unknown")
         upstream_db.reset_engine()
-        fresh = Outbox(lambda _: True, self.box.observe)
+        fresh = Outbox(lambda _: True, self.box.observe, require_clean=lambda _: None)
         self.outcome = "confirmed"
         self.assertEqual(await fresh(self.action, self.payload, self.send), "confirmed")
         self.assertEqual(self.posts, 1)
         self.assertEqual(len(self.rows()), 1)
         self.assertNotIn("SECRET_CANARY", repr(self.rows()))
+
+    async def test_missing_privacy_approval_cannot_reserve_send_or_read(self) -> None:
+        async def no_read(action: VerifiedAction, payload: object) -> str:
+            self.fail("unapproved outbox content reached the reader")
+
+        for require_clean in (None, lambda _: False):
+            box = Outbox(
+                lambda _: True,
+                no_read,
+                require_clean=require_clean,  # type: ignore[arg-type]
+            )
+            for apply in (
+                box(self.action, self.payload, self.send),
+                box.reconcile(self.action, self.payload),
+            ):
+                with self.assertRaises(Denied):
+                    await apply
+            self.assertEqual(self.rows(), [])
+            self.assertEqual(self.posts, 0)
+
+    async def test_authority_or_binding_lost_during_final_check_rolls_back(
+        self,
+    ) -> None:
+        for changed in ("authority", "payload"):
+            with self.subTest(changed=changed):
+                locked_checks = 0
+                self.allowed = True
+                payload = dict(self.payload)
+
+                def require_clean(record: object) -> None:
+                    nonlocal locked_checks
+                    with closing(
+                        sqlite3.connect(Path(self.temp.name) / "sessions.db", timeout=0)
+                    ) as peer:
+                        try:
+                            peer.execute("BEGIN IMMEDIATE")
+                        except sqlite3.OperationalError as error:
+                            self.assertEqual(
+                                error.sqlite_errorcode, sqlite3.SQLITE_BUSY
+                            )
+                            locked_checks += 1
+                            if locked_checks == 2:
+                                if changed == "authority":
+                                    self.allowed = False
+                                else:
+                                    payload["text"] = "different output"
+                        else:
+                            peer.rollback()
+
+                self.box.require_clean = require_clean
+                with self.assertRaises(Denied):
+                    await self.box(self.action, payload, self.send)
+                self.assertEqual(locked_checks, 2)
+                self.assertEqual(self.rows(), [])
+                self.assertEqual(self.posts, 0)
+
+    async def test_privacy_callback_cannot_substitute_a_snapshot(self) -> None:
+        def rewrite(record: object) -> None:
+            if not isinstance(record, dict):
+                self.fail("expected detached envelope")
+            record["payload"]["text"] = "cleaned output"
+
+        self.box.require_clean = rewrite
+        with self.assertRaises(Denied):
+            await self.box(self.action, self.payload, self.send)
+        self.assertEqual(self.payload["text"], "synthetic final")
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.posts, 0)
+
+    async def test_parent_sanitizer_denies_exact_secret_before_retention(self) -> None:
+        # The original upstream package owns the tether namespace in this process.
+        # Exercise the real compatibility sanitizer in its own isolated parent.
+        root = Path(__file__).resolve().parents[2]
+        code = """import json,sys
+sys.path.insert(0, sys.argv[1])
+from tether.sanitization import Sanitizer, UnsafeProjection
+try:
+    Sanitizer(("SYNTHETIC-CREDENTIAL-42",)).require_clean(json.load(sys.stdin))
+except UnsafeProjection:
+    sys.exit(7)
+"""
+
+        def require_clean(record: object) -> None:
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", "-B", "-c", code, str(root)],
+                input=json.dumps(record),
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=5,
+                env={},
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertIn(result.returncode, (0, 7))
+            if result.returncode == 7:
+                raise ValueError("SYNTHETIC-CREDENTIAL-42")
+
+        box = Outbox(lambda _: True, self.box.observe, require_clean=require_clean)
+        unsafe = dict(self.payload, text="synthetic output SYNTHETIC-CREDENTIAL-42")
+        for action, payload in (
+            (dataclasses.replace(self.action, payload_sha256=digest(unsafe)), unsafe),
+            (
+                dataclasses.replace(self.action, message_id="SYNTHETIC-CREDENTIAL-42"),
+                self.payload,
+            ),
+        ):
+            with self.assertRaises(Denied) as rejected:
+                await box(action, payload, self.send)
+            self.assertNotIn("SYNTHETIC-CREDENTIAL-42", str(rejected.exception))
+            self.assertIsNone(rejected.exception.__context__)
+            self.assertEqual(self.rows(), [])
+            self.assertEqual(self.posts, 0)
+        self.assertEqual(await box(self.action, self.payload, self.send), "unknown")
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(len(self.rows()), 1)
 
     async def test_original_worker_cannot_claim_reserved_unknown(self) -> None:
         await self.box(self.action, self.payload, self.send)
@@ -180,12 +301,8 @@ class OutboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.posts, 1)
 
     async def test_authorizer_mutation_before_effect_is_denied(self) -> None:
-        calls = 0
-
         def mutate(action: VerifiedAction) -> bool:
-            nonlocal calls
-            calls += 1
-            if calls == 4:
+            if self.rows():
                 self.payload["text"] = "changed"
             return True
 
@@ -296,9 +413,6 @@ class OutboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.posts, 1)
 
     async def test_fresh_process_reads_original_row_without_reposting(self) -> None:
-        import subprocess
-        import sys
-
         await self.box(self.action, self.payload, self.send)
         code = """import asyncio,json,sys
 sys.path[:0] = json.loads(sys.argv[1])
@@ -308,11 +422,9 @@ async def read(action,payload): return 'confirmed'
 async def forbidden(): raise AssertionError('repost attempted')
 action=VerifiedAction(**json.loads(sys.argv[2]))
 payload=json.loads(sys.argv[3])
-result=asyncio.run(Outbox(lambda _:True,read)(action,payload,forbidden))
+result=asyncio.run(Outbox(lambda _:True,read,require_clean=lambda _:None)(action,payload,forbidden))
 if result != 'confirmed': raise AssertionError(result)
 """
-        import json
-
         completed = subprocess.run(
             [
                 sys.executable,

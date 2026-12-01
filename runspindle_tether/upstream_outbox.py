@@ -36,13 +36,20 @@ class DeliveryCancelled(BaseException):
     """Submission may have happened; fresh authority and readback are required."""
 
 
+def _serialize(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 class Outbox:
     def __init__(
         self,
         authorize: Callable[[VerifiedAction], bool],
         observe: Callable[[VerifiedAction, object], Awaitable[str]],
+        *,
+        require_clean: Callable[[object], None] | None = None,
     ) -> None:
         self.authorize, self.observe = authorize, observe
+        self.require_clean = require_clean
 
     def _allowed(self, action: VerifiedAction) -> None:
         if self.authorize(action) is not True:
@@ -60,8 +67,24 @@ class Outbox:
         self, action: VerifiedAction, payload: object, key: str, raw: str
     ) -> None:
         self._allowed(action)
+        self._check_privacy(raw)
+        self._allowed(action)
         if self._binding(action, payload) != (key, raw):
-            raise Denied("output changed during authority callback")
+            raise Denied("output changed during boundary check")
+
+    def _check_privacy(self, raw: str) -> None:
+        # Pass a detached copy of exactly what the original table would retain.
+        # Approval may reject immutable content; it never gets to rewrite it.
+        if self.require_clean is None:
+            raise Denied("exact output privacy approval required")
+        record = json.loads(raw)
+        if self.require_clean(record) is not None or _serialize(record) != raw:
+            raise Denied("exact output privacy approval required")
+
+    def _check_output(self, action: VerifiedAction, payload: object) -> None:
+        """Recheck the exact binding immediately before the original client sends."""
+        key, raw = self._binding(action, payload)
+        self._current(action, payload, key, raw)
 
     @staticmethod
     def _binding(action: VerifiedAction, payload: object) -> tuple[str, str]:
@@ -87,12 +110,7 @@ class Outbox:
             raise Denied("bounded exact actor and owner identity required")
         if digest(payload) != action.payload_sha256:
             raise Denied("output commitment mismatch")
-        raw = json.dumps(
-            {"action": asdict(action), "payload": payload},
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        )
+        raw = _serialize({"action": asdict(action), "payload": payload})
         if len(raw.encode()) > 65536:
             raise Denied("output reservation capacity")
         # The event is an existing owner-issued operation, not a retry-generated ID.
@@ -111,13 +129,15 @@ class Outbox:
         ):
             raise Denied("retained delivery binding conflict")
 
-    def _reserve(self, action: VerifiedAction, key: str, raw: str) -> bool:
+    def _reserve(
+        self, action: VerifiedAction, payload: object, key: str, raw: str
+    ) -> bool:
         with self._session() as db:
             db.exec(text("BEGIN IMMEDIATE"))
             row = db.exec(
                 select(BridgeDelivery).where(BridgeDelivery.delivery_key == key)
             ).first()
-            self._allowed(action)
+            self._current(action, payload, key, raw)
             if row is not None:
                 self._check(row, action, raw)
                 return False
@@ -141,7 +161,7 @@ class Outbox:
                     created_at=datetime.now(timezone.utc).isoformat(),
                 )
             )
-            self._allowed(action)
+            self._current(action, payload, key, raw)
             db.commit()
             return True
 
@@ -178,7 +198,7 @@ class Outbox:
     ) -> str:
         key, raw = self._binding(action, payload)
         self._current(action, payload, key, raw)
-        fresh = self._reserve(action, key, raw)
+        fresh = self._reserve(action, payload, key, raw)
         self._current(action, payload, key, raw)
         interrupted = False
         if fresh:

@@ -57,7 +57,7 @@ class SlackOutputTests(unittest.IsolatedAsyncioTestCase):
             self.posts.append((channel, thread, text))
             raise TimeoutError("SECRET_CANARY")
 
-        self.box = Outbox(lambda _: self.allowed, observe)
+        self.box = Outbox(lambda _: self.allowed, observe, require_clean=lambda _: None)
         self.client = SlackOutput(self.bridge, self.box, lambda _: self.allowed, send)
 
         async def deny(action: VerifiedAction, payload: object) -> object:
@@ -143,6 +143,63 @@ class SlackOutputTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(original.logger, "exception") as logger:
             await self.invoke()
         logger.assert_not_called()
+        self.assertEqual(self.posts, [])
+
+    async def test_privacy_revoked_during_original_route_prevents_send(self) -> None:
+        def deny(record: object) -> None:
+            raise ValueError("SECRET_CANARY")
+
+        async def route() -> None:
+            self.box.require_clean = deny
+            await self.bridge.on_output("session", "synthetic final", {})
+
+        with (
+            patch.object(original.logger, "exception") as logger,
+            self.assertRaises(Denied) as rejected,
+        ):
+            await self.client.execute(self.action, self.payload, route)
+        logger.assert_not_called()
+        self.assertNotIn("SECRET_CANARY", str(rejected.exception))
+        self.assertEqual(self.posts, [])
+
+    async def test_original_client_authority_revoked_during_privacy_check(self) -> None:
+        allowed_to_send = True
+
+        def revoke(record: object) -> None:
+            nonlocal allowed_to_send
+            allowed_to_send = False
+
+        async def route() -> None:
+            self.box.require_clean = revoke
+            await self.bridge.on_output("session", "synthetic final", {})
+
+        self.client.authorize = lambda _: allowed_to_send
+        self.assertEqual(
+            await self.client.execute(self.action, self.payload, route), "unknown"
+        )
+        self.assertFalse(allowed_to_send)
+        self.assertEqual(self.posts, [])
+
+    async def test_final_client_authority_cannot_change_the_bound_payload(self) -> None:
+        final_check = False
+
+        def on_privacy(record: object) -> None:
+            nonlocal final_check
+            final_check = True
+
+        def authorize(action: VerifiedAction) -> bool:
+            if final_check:
+                self.payload["text"] = "different output"
+            return True
+
+        async def route() -> None:
+            self.box.require_clean = on_privacy
+            await self.bridge.on_output("session", "synthetic final", {})
+
+        self.client.authorize = authorize
+        with self.assertRaises(Denied):
+            await self.client.execute(self.action, self.payload, route)
+        self.assertTrue(final_check)
         self.assertEqual(self.posts, [])
 
     async def test_interrupt_after_transport_entry_retains_unknown_and_scope_closes(

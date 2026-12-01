@@ -33,8 +33,24 @@ atomic permission fence. Transport return is never proof of delivery.
 
 The original table retains the authorized final output and its exact binding.
 It must have the same private retention/access policy as the original upstream
-session store. No raw thinking, tool output, credentials or exception strings
-belong in that payload. Interrupted sends/readbacks expose only a fixed exception,
+session store. The outbox requires an explicit trusted `require_clean` callback
+before reservation, routing or readback. It passes a detached copy of the full
+actor binding and payload that would be retained. The callback can reject that
+exact content, never rewrite it or substitute a different commitment. The
+original Slack client seam rechecks the same approval immediately before calling
+its injected transport. An initial denial leaves no reservation. A denial after
+a clean reservation prevents a send and preserves the retained state. Current
+authority and the live payload binding are checked again after the privacy
+callback. These callbacks must be bounded, side-effect-free checks.
+
+The trusted parent can use `tether.sanitization.Sanitizer.require_clean` with
+its configured secret set. The compatibility package and original upstream
+package share a Python module name and remain in separate processes. The
+fixture verifies the parent sanitizer in a separate interpreter. Authenticated
+production transport for approval is still unqualified.
+
+No raw thinking, tool output, credentials or exception strings belong in that
+payload. Interrupted sends/readbacks expose only a fixed exception,
 without retaining its secret-bearing exception chain. The adapter has a 64 KiB
 binding bound and 1,024 protected-row capacity; it denies capacity overflow and
 never silently evicts retained uncertainty.

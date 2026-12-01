@@ -42,6 +42,7 @@ class _Output:
     action: VerifiedAction
     text: str
     task: object
+    payload: object
     used: bool = False
     active: bool = True
 
@@ -90,7 +91,7 @@ class SlackOutput:
             or digest(payload) != action.payload_sha256
         ):
             raise Denied("exact Slack final output required")
-        output = _Output(action, payload["text"], asyncio.current_task())
+        output = _Output(action, payload["text"], asyncio.current_task(), payload)
         if not self._valid(output):
             raise Denied("original Slack destination changed")
         if self._scope.get() is not None:
@@ -121,7 +122,14 @@ class SlackOutput:
             }
             if kwargs != expected or any(type(x) is not str for x in kwargs.values()):
                 return
-            if self.authorize(action) is not True or not self._valid(output):
+            if self.authorize(action) is not True:
+                return
+            self.outbox._check_output(action, output.payload)
+            if (
+                self.authorize(action) is not True
+                or digest(output.payload) != action.payload_sha256
+                or not self._valid(output)
+            ):
                 return
             await self.send_once(action.channel_id, action.thread_id, output.text)
         except Exception:
