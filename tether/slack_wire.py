@@ -14,6 +14,7 @@ from typing import Any, Protocol, cast
 from urllib.parse import unquote, urlencode, urlsplit
 
 from tether.admission import canonical, identifier
+from tether.sanitization import Sanitizer
 
 MAX_BYTES = 1048576
 MAX_TEXT = 4000
@@ -527,6 +528,7 @@ def _api_object(response: Response, headers: dict[str, str]) -> dict[str, Any]:
     metadata = body.get("response_metadata", {})
     if (
         body.get("ok") is not True
+        or "error" in body
         or type(metadata) is not dict
         or body.get("warning")
         or body.get("warnings")
@@ -685,7 +687,12 @@ class WireClient:
             return Result()
 
     def readback(
-        self, binding: FileBinding, intent: FileIntent, max_pages: int = 4
+        self,
+        binding: FileBinding,
+        intent: FileIntent,
+        max_pages: int = 4,
+        *,
+        sanitizer: Sanitizer | None = None,
     ) -> Result:
         binding.scope.bind(intent)
         _integer(max_pages, MAX_PAGES)
@@ -699,6 +706,11 @@ class WireClient:
             facts = _file(_api_object(response, headers), binding)
             if facts.filename != intent.filename or facts.size != len(intent.content):
                 return Result()
+            if sanitizer is not None:
+                # The URL parser has already bound the host and prefix. Scan
+                # the exact path and decoded form before any follow-up request.
+                path = urlsplit(facts.download_url).path
+                sanitizer.require_clean([path, unquote(path, errors="strict")])
             cursor = ""
             seen_cursors = set()
             seen_messages = set()
@@ -723,6 +735,8 @@ class WireClient:
                 cursor = page.next_cursor
                 if not cursor:
                     break
+                if sanitizer is not None:
+                    sanitizer.require_clean([cursor, unquote(cursor, errors="strict")])
                 if cursor in seen_cursors:
                     return Result()
                 seen_cursors.add(cursor)

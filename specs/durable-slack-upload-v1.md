@@ -38,13 +38,18 @@ The sole invocation which inserts the operation with `BEGIN IMMEDIATE` may advan
 3. Observe a supported upload response, then commit `completing` before finalizing.
 4. Independently read file info, exact destination thread and downloaded bytes.
 
-Every later `send`, including a competing process or reentrant call, only attempts
-readback. It never repeats allocation, upload or completion, even after an explicit
+Every later `send`, including a competing process or reentrant call, can only
+read back after the `completing` intent commits. It never repeats allocation,
+upload or completion, even after an explicit
 429, cancellation, missing file or an interrupted-before-effect reservation. This
 is conservative at-most-once attempts, not exactly-once delivery or a liveness
 guarantee. Stopped partial uploads cannot be resumed by this API. No automatic
 cleanup/deletion, timer, lease expiry, retry or replacement operation is created.
 Core and an authorized provider recovery protocol must resolve those later.
+An attempt still in `allocating` or `uploading` returns unknown with zero provider
+readback calls, even if the allocated file already contains the expected bytes
+and has an exact share in the provider store. Its existing file ID and rate-limit
+metadata remain available for diagnosis.
 
 Slack documents allocation, byte upload, then completion, and completion as a
 one-time call. No provider idempotency guarantee is assumed. Primary references
@@ -75,10 +80,17 @@ Authorization is checked before each request, including every readback request,
 and after readback both before and after acquiring the observation write lock.
 There are no network calls under SQLite locks. These checks are synchronous
 observations, not distributed atomicity with remote revocation or provider changes.
-Cancellation propagates; normal transport failures remain unknown. Valid 429 delay
-and stage metadata are retained only for observation, never interpreted as retry
-authority or a scheduled time. Readback delay metadata identifies the readback
-stage, not a qualified Slack method-specific retry instruction.
+Cancellation propagates and normal transport failures remain unknown. A valid 429
+delay and stage now set a durable, operation-local deadline. While the deadline
+is active, explicit upload lookup and conflict resolution return unknown with
+zero provider calls. The check also runs after request authorization and before
+retaining a confirmation. Concurrent 429 observations keep the later known
+deadline. Requests already in flight can finish.
+
+A later explicit readback may proceed at the deadline if its exact authorization
+still holds. The cooldown supplies no write permission, timer, automatic retry,
+or workspace-wide rate limiting. It uses trusted UTC wall time. Completion with
+a valid rate-limit hint returns immediately without automatic readback.
 
 ## Stored and omitted data
 
@@ -87,6 +99,12 @@ message timestamp/conflict and optional rate-limit metadata. SQL triggers retain
 bindings, file identity and conflict fences and reject backward phase changes.
 Unknown schemas are rejected using the existing read-only preflight. This is not
 protection against privileged store/schema manipulation or filesystem replacement.
+The upload store upgrades exact schema v1 to v2 inside its existing schema
+transaction. A legacy hint has no retained start time. The first explicit
+readback with a usable clock starts one full interval and later opens reuse
+that deadline. When a valid hint arrives without a usable clock, it stays
+unresolved until a caller can establish that conservative interval.
+Earlier readers reject the v2 upload schema.
 
 Text, filename, file bytes, upload capability URLs, download URLs and provider
 errors are never stored. Configured-secret and immutable-payload checks reject
@@ -94,6 +112,13 @@ unsafe input before provider access. The sanitizer is bounded configured-secret
 checking, not universal secret discovery. The application still owns permissions,
 storage security and production sanitization. Public observations omit content,
 URLs and error bodies; exceptions from authorization callbacks are detached.
+
+Ordinary upload readback and explicit conflict resolution reuse the journal's
+configured sanitizer for provider-supplied routing. It checks the raw and
+percent-decoded download path before any follow-up and applies the same check
+to each cursor before building the next replies request. A rejected value leaves
+the readback unknown and reaches neither the request authorizer nor the transport. A later
+authorized readback can settle the operation when it receives clean evidence.
 
 ## Reproducible evidence and remaining gaps
 
@@ -120,3 +145,18 @@ ProviderJournal, admission and feedback code remains unchanged.
 The [conflict-retention follow-up](../docs/upload-conflict-evidence.json) extends
 the existing wire readback and upload observer only; the other integration gaps
 above remain unchanged. Earlier evidence and test counts remain historical.
+
+The completion-intent regression starts with the pinned base
+`bb1aa8695896f54057d1b64aab5eac6288cc2e73`. It exits a fresh process after the
+synthetic provider stores the upload bytes and supplies an exact share in that
+separate store. Reopened `WireDeliveryJournal` calls must return unknown, send no
+provider requests, and leave observations unset in both journals. The regression
+fails against the earlier implementation. A deliberate removal of the phase
+check produces three independently recorded readback calls and a confirmation.
+
+Run the focused suites with:
+
+```sh
+python3 -B -m unittest tests.test_slack_upload tests.test_wire_delivery
+python3 -OB -m unittest tests.test_slack_upload tests.test_wire_delivery
+```

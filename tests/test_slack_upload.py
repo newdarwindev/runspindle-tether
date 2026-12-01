@@ -14,11 +14,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from tether.sanitization import Sanitizer
 from tether.schema import SchemaRejected
-from tether.slack_upload import UploadJournal
+from tether.slack_upload import SCHEMA, UploadJournal
 from tether.slack_wire import FileIntent, Request, Response, Scope, WireRejected
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +28,7 @@ SCOPE = Scope(
     "account-1", "T100", "C100", "1700000000.000001", "delivery-1", INTENT.digest()
 )
 MESSAGE = "1700000001.000002"
+READBACK_CANARY = "synthetic-readback-secret+octet"
 
 
 def response(value: object) -> Response:
@@ -168,6 +169,11 @@ class StoredHTTP:
                     }
                 }
             )
+            download_name = (
+                quote(READBACK_CANARY, safe="")
+                if self.fault == "secret:download"
+                else "result.txt"
+            )
             result = response(
                 {
                     "ok": True,
@@ -177,13 +183,22 @@ class StoredHTTP:
                         "size": size,
                         "is_external": False,
                         "mode": "hosted",
-                        "url_private": f"https://files.slack.com/files-pri/T100-{file_id}/result.txt",
+                        "url_private": f"https://files.slack.com/files-pri/T100-{file_id}/{download_name}",
                         "shares": shares,
                     },
                 }
             )
         elif action == "replies":
             query = parse_qs(url.query)
+            has_more = (
+                self.fault in ("secret:cursor", "secret:encoded-cursor")
+                and "cursor" not in query
+            )
+            cursor = (
+                "%73" + READBACK_CANARY[1:]
+                if self.fault == "secret:encoded-cursor"
+                else READBACK_CANARY
+            )
             rows = self.db.execute(
                 "SELECT id,text,message FROM files WHERE channel=? AND thread=? AND message IS NOT NULL",
                 (query["channel"][0], query["ts"][0]),
@@ -191,8 +206,8 @@ class StoredHTTP:
             result = response(
                 {
                     "ok": True,
-                    "has_more": False,
-                    "response_metadata": {"next_cursor": ""},
+                    "has_more": has_more,
+                    "response_metadata": {"next_cursor": cursor if has_more else ""},
                     "messages": [
                         {
                             "type": "message",
@@ -218,6 +233,8 @@ class StoredHTTP:
             os._exit(32)
         if self.fault == "lost:" + str(action):
             raise TimeoutError("synthetic private error canary")
+        if self.fault == "error:" + str(action):
+            return response({**json.loads(result.body), "error": "synthetic_error"})
         return result
 
 
@@ -364,6 +381,68 @@ class UploadTests(unittest.TestCase):
                     {k: v for k, v in self.counts().items() if k in before}, before
                 )
 
+    def test_readback_rate_limit_survives_reopen_until_exact_deadline(self) -> None:
+        directory = self.root / "cooldown"
+        directory.mkdir()
+        now = 1_000_000_000_000
+        first = self.child(directory, "rate:info", clock_ns=now)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(json.loads(first.stdout)["retry_after"], 7)
+        expected = {"allocate": 1, "upload": 1, "complete": 1, "info": 1}
+
+        def counts() -> dict[str, int]:
+            with closing(sqlite3.connect(directory / "service.db")) as db:
+                return dict(
+                    db.execute("SELECT action,count(*) FROM calls GROUP BY action")
+                )
+
+        self.assertEqual(counts(), expected)
+        during = self.child(directory, clock_ns=now + 7_000_000_000 - 1)
+        self.assertEqual(during.returncode, 0, during.stderr)
+        self.assertEqual(json.loads(during.stdout)["state"], "unknown")
+        self.assertEqual(counts(), expected)
+        after = self.child(directory, clock_ns=now + 7_000_000_000)
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertEqual(json.loads(after.stdout)["state"], "content_match")
+        self.assertEqual(counts(), dict(expected, info=2, replies=1, download=1))
+
+    def test_v1_hint_starts_one_conservative_interval_after_migration(self) -> None:
+        directory = self.root / "legacy"
+        directory.mkdir()
+        first = self.child(directory, "rate:info", clock_ns=1_000_000_000)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        database = directory / "journal.db"
+        columns = "operation,scope,workspace,phase,file_id,observed,conflict,retry_action,retry_after"
+        with closing(sqlite3.connect(database)) as db:
+            row = db.execute(f"SELECT {columns} FROM uploads").fetchone()
+        legacy = directory / "old.db"
+        with closing(sqlite3.connect(legacy)) as db, db:
+            db.executescript(SCHEMA)
+            db.execute("PRAGMA user_version=1")
+            db.execute("PRAGMA application_id=1414135811")
+            db.execute("INSERT INTO uploads VALUES(?,?,?,?,?,?,?,?,?)", row)
+        os.replace(legacy, database)
+        for now in (20_000_000_000, 26_999_999_999):
+            result = self.child(directory, clock_ns=now)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["state"], "unknown")
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(
+                db.execute(f"SELECT {columns},retry_until_ns FROM uploads").fetchone(),
+                (*row, 27_000_000_000),
+            )
+        with closing(sqlite3.connect(directory / "service.db")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM calls").fetchone(), (4,))
+        result = self.child(directory, clock_ns=27_000_000_000)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["state"], "content_match")
+
+    def test_completion_rate_limit_fences_same_call_readback(self) -> None:
+        self.service.fault = "rate:complete"
+        self.assertEqual(self.journal.send(SCOPE, INTENT).retry_after, 7)
+        self.assertEqual(self.counts(), {"allocate": 1, "upload": 1, "complete": 1})
+
     def test_lost_completion_ack_reconciles_exact_bytes(self) -> None:
         self.service.fault = "lost:complete"
         self.assertEqual(self.journal.send(SCOPE, INTENT).state, "content_match")
@@ -407,6 +486,47 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(
             self.journal.db.execute("SELECT observed FROM uploads").fetchone(), (None,)
         )
+
+    def test_configured_secret_never_reaches_readback_routing(self) -> None:
+        self.journal.authorize = lambda request: request.method == "POST"
+        self.assertEqual(self.journal.send(SCOPE, INTENT).state, "unknown")
+        for fault, actions in (
+            ("secret:download", ["info"]),
+            ("secret:cursor", ["info", "replies"]),
+            ("secret:encoded-cursor", ["info", "replies"]),
+        ):
+            with self.subTest(fault=fault):
+                self.service.fault = fault
+                offset = len(self.service.calls)
+                checked: list[str] = []
+
+                def authorize(request: Request) -> bool:
+                    checked.append(request.url)
+                    return True
+
+                reopened = UploadJournal(
+                    self.path, self.service, authorize, Sanitizer((READBACK_CANARY,))
+                )
+                self.addCleanup(reopened.close)
+                outcome = reopened.lookup(SCOPE, INTENT)
+                self.assertEqual(
+                    [request.action for request in self.service.calls[offset:]], actions
+                )
+                for url in checked:
+                    self.assertNotIn(quote(READBACK_CANARY, safe=""), url)
+                self.assertEqual(outcome.state, "unknown")
+                with closing(sqlite3.connect(self.path)) as audit:
+                    self.assertEqual(
+                        audit.execute(
+                            "SELECT observed,conflict FROM uploads"
+                        ).fetchone(),
+                        (None, 0),
+                    )
+        self.service.fault = ""
+        self.journal.authorize = lambda request: request.method == "GET"
+        self.assertEqual(self.journal.lookup(SCOPE, INTENT).message_ts, MESSAGE)
+        for effect in ("allocate", "upload", "complete"):
+            self.assertEqual(self.counts()[effect], 1)
 
     def test_cancelled_mutating_step_is_not_retried(self) -> None:
         for index, action in enumerate(("allocate", "upload", "complete")):
@@ -473,7 +593,12 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(Path(alien).read_bytes(), before)
 
     def child(
-        self, directory: Path, fault: str = "", code: str | None = None
+        self,
+        directory: Path,
+        fault: str = "",
+        code: str | None = None,
+        *,
+        clock_ns: int | None = None,
     ) -> subprocess.CompletedProcess[str]:
         program = code or CHILD
         return subprocess.run(
@@ -482,11 +607,63 @@ class UploadTests(unittest.TestCase):
             env={
                 **os.environ,
                 "PYTHONPATH": str(ROOT) + os.pathsep + str(ROOT / "tests"),
+                "RUNSPINDLE_UPLOAD_FIXTURE_NS": ""
+                if clock_ns is None
+                else str(clock_ns),
             },
             capture_output=True,
             text=True,
             timeout=15,
         )
+
+    def test_contradictory_readback_stays_unknown_until_clean_fresh_process(
+        self,
+    ) -> None:
+        for action, replies in (("info", 0), ("replies", 1)):
+            with self.subTest(action=action):
+                directory = self.root / action
+                directory.mkdir()
+                first = self.child(directory, "error:" + action)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                self.assertEqual(json.loads(first.stdout)["state"], "unknown")
+                with closing(sqlite3.connect(directory / "journal.db")) as journal:
+                    self.assertEqual(
+                        journal.execute(
+                            "SELECT phase,file_id,observed,conflict FROM uploads"
+                        ).fetchone(),
+                        ("completing", "F100", None, 0),
+                    )
+                with closing(sqlite3.connect(directory / "service.db")) as service:
+                    mutations = {"allocate": 1, "upload": 1, "complete": 1}
+                    calls = "SELECT action,count(*) FROM calls GROUP BY action"
+                    expected = {**mutations, "info": 1}
+                    if replies:
+                        expected["replies"] = replies
+                    self.assertEqual(dict(service.execute(calls)), expected)
+                    again = self.child(directory)
+                    self.assertEqual(again.returncode, 0, again.stderr)
+                    observed = json.loads(again.stdout)
+                    self.assertEqual(
+                        (observed["state"], observed["message_ts"]),
+                        ("content_match", MESSAGE),
+                    )
+                    self.assertEqual(
+                        dict(service.execute(calls)),
+                        {**mutations, "info": 2, "replies": replies + 1, "download": 1},
+                    )
+                    self.assertEqual(
+                        service.execute(
+                            "SELECT content,channel,thread,message FROM files"
+                        ).fetchall(),
+                        [(INTENT.content, SCOPE.channel_id, SCOPE.thread_ts, MESSAGE)],
+                    )
+                with closing(sqlite3.connect(directory / "journal.db")) as journal:
+                    self.assertEqual(
+                        journal.execute(
+                            "SELECT observed,conflict FROM uploads"
+                        ).fetchone(),
+                        (MESSAGE, 0),
+                    )
 
     def test_fresh_process_crash_boundaries_never_repeat_mutations(self) -> None:
         for action in ("allocate", "upload", "complete"):
@@ -615,10 +792,11 @@ class UploadTests(unittest.TestCase):
 
 
 CHILD = """
-import json, socket, sys
+import json, os, socket, sys
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
+from time import time_ns
 from test_slack_upload import StoredHTTP, INTENT, SCOPE
 from tether.slack_upload import UploadJournal
 def forbidden(*args, **kwargs):
@@ -627,7 +805,9 @@ def forbidden(*args, **kwargs):
 socket.socket.connect = forbidden
 directory = Path(sys.argv[1])
 http = StoredHTTP(str(directory / 'service.db'), sys.argv[2])
-journal = UploadJournal(str(directory / 'journal.db'), http, lambda request: True)
+test_clock = os.environ.get("RUNSPINDLE_UPLOAD_FIXTURE_NS")
+clock_ns = time_ns if not test_clock else lambda: int(test_clock)
+journal = UploadJournal(str(directory / 'journal.db'), http, lambda request: True, clock_ns=clock_ns)
 try:
     print(json.dumps(asdict(journal.send(SCOPE, INTENT))))
 finally:

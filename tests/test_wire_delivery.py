@@ -20,6 +20,7 @@ from tests.test_provider_journal import envelope as legacy_envelope
 from tests.test_slack_upload import MESSAGE, StoredHTTP
 from tether.admission import Admission, Identity, Rejected, canonical
 from tether.journal import ProviderJournal
+from tether.slack_upload import UploadObservation
 from tether.testing import Attachment, Destination, Payload
 from tether.wire_delivery import WireDeliveryJournal
 
@@ -92,6 +93,21 @@ def worker(base: str, fault: str) -> None:
             j.close()
             s.close()
             a.close()
+
+
+def change_upload_row(base: Path, statement: str, trigger: str | None = None) -> None:
+    """Inject logical row damage and restore the exact verified schema."""
+    with closing(sqlite3.connect(base / "journal.db")) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if trigger is not None:
+            (definition,) = db.execute(
+                "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?",
+                (trigger,),
+            ).fetchone()
+            db.execute(f"DROP TRIGGER {trigger}")
+        db.execute(statement)
+        if trigger is not None:
+            db.execute(definition)
 
 
 class WireDeliveryTests(unittest.TestCase):
@@ -405,6 +421,39 @@ class WireDeliveryTests(unittest.TestCase):
                 self.journal.lookup(envelope(), PAYLOAD)
         self.assertEqual(self.counts()["complete"], 1)
 
+    def test_wire_read_authority_is_rechecked_at_outer_retention(self) -> None:
+        self.peer.fault = "lost:download"
+        self.assertEqual(self.journal.send(envelope(), PAYLOAD).state, "unknown")
+        self.peer.fault = ""
+
+        fences = []
+
+        def revoke_on_retention(sql: str) -> None:
+            if sql == "BEGIN IMMEDIATE":
+                fences.append(sql)
+                self.journal.authorize_wire = lambda _: False
+
+        self.journal.db.set_trace_callback(revoke_on_retention)
+        try:
+            result = self.journal.lookup(envelope(), PAYLOAD)
+        finally:
+            self.journal.db.set_trace_callback(None)
+
+        self.assertEqual(len(fences), 1)
+        self.assertEqual((result.state, result.message_id), ("unknown", None))
+        with closing(sqlite3.connect(self.base / "wire.db")) as db:
+            self.assertEqual(
+                db.execute("SELECT observed FROM wire_deliveries").fetchone(), (None,)
+            )
+        with closing(sqlite3.connect(self.base / "journal.db")) as db:
+            self.assertEqual(
+                db.execute("SELECT observed FROM uploads").fetchone(), (MESSAGE,)
+            )
+        reopened = self.child()
+        self.assertEqual(reopened.returncode, 0, reopened.stderr)
+        self.assertEqual(json.loads(reopened.stdout)["state"], "content_confirmed")
+        self.assertEqual(self.counts()["complete"], 1)
+
     def test_each_wire_action_revalidates_core_before_exchange(self) -> None:
         for action in ("allocate", "upload", "complete", "info", "replies", "download"):
             with self.subTest(action=action), tempfile.TemporaryDirectory() as d:
@@ -441,6 +490,71 @@ class WireDeliveryTests(unittest.TestCase):
             (0,),
         )
         self.assertEqual(self.counts(), {})
+
+    def retain_partial_upload_with_external_share(self) -> dict[str, int]:
+        interrupted = self.child("after:upload")
+        self.assertEqual(interrupted.returncode, 32, interrupted.stderr)
+        self.assertEqual(self.counts(), {"allocate": 1, "upload": 1})
+        # The independent peer has the exact bytes and an externally supplied
+        # share despite this operation never reaching its completion intent.
+        self.peer.db.execute(
+            "UPDATE files SET channel=?,thread=?,text=?,message=? WHERE id='F100'",
+            (DEST.channel_id, DEST.thread_id, PAYLOAD.text, MESSAGE),
+        )
+        self.assertEqual(
+            self.peer.db.execute("SELECT content FROM files").fetchall(),
+            [(PAYLOAD.attachments[0].content,)],
+        )
+        with closing(sqlite3.connect(self.base / "journal.db")) as db:
+            self.assertEqual(
+                db.execute("SELECT phase,observed FROM uploads").fetchall(),
+                [("uploading", None)],
+            )
+        return self.counts()
+
+    def test_partial_upload_readback_stays_unknown_even_for_exact_share(self) -> None:
+        before = self.retain_partial_upload_with_external_share()
+        reopened = self.child()
+        self.assertEqual(reopened.returncode, 0, reopened.stderr)
+        self.assertEqual(
+            self.counts(), before, "unfinished upload reached provider readback"
+        )
+        self.assertEqual(
+            json.loads(reopened.stdout),
+            {"state": "unknown", "message": None, "conflict": False},
+        )
+        self.assertEqual(self.journal.lookup(envelope(), PAYLOAD).state, "unknown")
+        self.assertEqual(self.counts(), before)
+        with closing(sqlite3.connect(self.base / "journal.db")) as db:
+            self.assertEqual(
+                db.execute("SELECT phase,observed FROM uploads").fetchall(),
+                [("uploading", None)],
+            )
+        self.assertEqual(
+            self.journal.db.execute("SELECT observed FROM wire_deliveries").fetchall(),
+            [(None,)],
+        )
+
+    def test_partial_upload_readback_mutation_is_detected_by_peer_calls(self) -> None:
+        before = self.retain_partial_upload_with_external_share()
+        source = (ROOT / "tether/slack_upload.py").read_text()
+        anchor = 'row[1] != "completing"'
+        self.assertEqual(source.count(anchor), 1)
+        module = types.ModuleType("tether.slack_upload_phase_mutant")
+        with patch.dict(sys.modules, {module.__name__: module}):
+            exec(
+                compile(source.replace(anchor, "False"), "upload-phase-mutant", "exec"),
+                module.__dict__,
+            )
+        # Keep the public observation type accepted by the real outer journal.
+        module.__dict__["UploadObservation"] = UploadObservation
+        with patch("tether.wire_delivery.UploadJournal", module.UploadJournal):
+            mutated = self.journal.lookup(envelope(), PAYLOAD)
+        self.assertEqual(mutated.state, "content_confirmed")
+        self.assertEqual(mutated.message_id, MESSAGE)
+        self.assertEqual(
+            self.counts(), {**before, "info": 1, "replies": 1, "download": 1}
+        )
 
     def test_deliberate_resend_mutant_is_detected_by_independent_effect_oracle(
         self,
@@ -482,6 +596,79 @@ class WireDeliveryTests(unittest.TestCase):
             self.journal.db.execute("DELETE FROM wire_deliveries")
         with self.assertRaises(sqlite3.IntegrityError):
             self.journal.db.execute("UPDATE wire_deliveries SET payload_digest='other'")
+
+    def test_reopened_divergent_upload_is_quarantined_before_provider(self) -> None:
+        for statement, trigger in (
+            ("DELETE FROM uploads", "upload_retained"),
+            ("UPDATE uploads SET file_id='F999'", "upload_file_immutable"),
+            ("UPDATE uploads SET observed=NULL", None),
+        ):
+            with (
+                self.subTest(statement=statement),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                base = Path(folder)
+                admission, peer, journal = prepare(base)
+                try:
+                    self.assertEqual(
+                        journal.send(envelope(), PAYLOAD).state, "content_confirmed"
+                    )
+                    before = peer.db.execute("SELECT count(*) FROM calls").fetchone()
+                    change_upload_row(base, statement, trigger)
+                    child = self.child(base=base)
+                    self.assertEqual(child.returncode, 0, child.stderr)
+                    self.assertEqual(
+                        peer.db.execute("SELECT count(*) FROM calls").fetchone(), before
+                    )
+                    self.assertEqual(
+                        json.loads(child.stdout),
+                        {"state": "unknown", "message": None, "conflict": True},
+                    )
+                    self.assertEqual(
+                        journal.db.execute(
+                            "SELECT file_id,observed,conflict FROM wire_deliveries"
+                        ).fetchone(),
+                        ("F100", MESSAGE, 1),
+                    )
+                finally:
+                    journal.close()
+                    peer.close()
+                    admission.close()
+
+    def test_missing_upload_preserves_retained_rate_limit_diagnostics(self) -> None:
+        self.peer.fault = "rate:allocate"
+        first = self.journal.send(envelope(), PAYLOAD)
+        self.assertEqual((first.retry_action, first.retry_after), ("allocate", 7))
+        change_upload_row(self.base, "DELETE FROM uploads", "upload_retained")
+        child = self.child()
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertTrue(json.loads(child.stdout)["conflict"])
+        self.assertEqual(self.counts(), {"allocate": 1})
+        self.assertEqual(
+            self.journal.db.execute(
+                "SELECT retry_action,retry_after,conflict FROM wire_deliveries"
+            ).fetchone(),
+            ("allocate", 7, 1),
+        )
+
+    def test_authorization_callback_cannot_erase_inner_readback(self) -> None:
+        self.journal.send(envelope(), PAYLOAD)
+        before = self.counts()
+
+        def authorize(_: object) -> bool:
+            change_upload_row(self.base, "UPDATE uploads SET observed=NULL")
+            return True
+
+        self.journal.authorize_wire = authorize
+        result = self.journal.lookup(envelope(), PAYLOAD)
+        self.assertEqual(self.counts(), before)
+        self.assertTrue(result.conflict)
+        self.assertIsNone(result.message_id)
+        with closing(sqlite3.connect(self.base / "journal.db")) as db, db:
+            db.execute("UPDATE uploads SET observed=?", (MESSAGE,))
+        self.journal.authorize_wire = lambda _: True
+        self.assertTrue(self.journal.lookup(envelope(), PAYLOAD).conflict)
+        self.assertEqual(self.counts(), before)
 
     def test_inner_conflict_committed_before_outer_lock_is_not_stale_success(
         self,

@@ -27,12 +27,13 @@ def verify_dependencies(requirements: Path) -> None:
 
 
 def main() -> int:
-    verify_dependencies(ROOT / "upstream/requirements.txt")
     runner_temp = os.environ.get("RUNNER_TEMP")
     dependency_args = []
     if runner_temp:
         dependencies = (Path(runner_temp) / "tether-upstream").resolve(strict=True)
         dependency_args = ["--dependencies", str(dependencies)]
+    else:
+        verify_dependencies(ROOT / "upstream/requirements.txt")
     return subprocess.run(
         [
             sys.executable,
