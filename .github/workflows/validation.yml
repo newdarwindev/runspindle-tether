@@ -25,11 +25,12 @@ jobs:
           python3 -m pip --isolated install --no-index --no-deps --require-hashes
           --find-links=/home/runner/preparation/tether-visual/wheels
           --target="$RUNNER_TEMP/tether-visual" -r requirements-visual-linux-x64.lock
-      - name: Install the locked upstream typing dependencies offline
+      - name: Install the locked upstream dependencies offline
         run: >-
-          python3 -m pip --isolated install --no-index --no-deps --only-binary=:all:
-          --find-links=/home/runner/preparation/tether-upstream/wheels
-          --target="$RUNNER_TEMP/tether-upstream" -r upstream/requirements.txt
+          python3 -m pip --isolated install --disable-pip-version-check
+          --no-cache-dir --ignore-installed --no-index --only-binary=:all:
+          --require-hashes --find-links=/home/runner/preparation/tether-upstream/wheels
+          --target="$RUNNER_TEMP/tether-upstream" -r upstream/requirements-linux-x64.lock
       - id: partition
         name: Run quality partition
         env:
@@ -57,6 +58,12 @@ jobs:
           python3 -m pip --isolated install --no-index --no-deps --require-hashes
           --find-links=/home/runner/preparation/tether-visual/wheels
           --target="$RUNNER_TEMP/tether-visual" -r requirements-visual-linux-x64.lock
+      - name: Install the locked upstream dependencies offline
+        run: >-
+          python3 -m pip --isolated install --disable-pip-version-check
+          --no-cache-dir --ignore-installed --no-index --only-binary=:all:
+          --require-hashes --find-links=/home/runner/preparation/tether-upstream/wheels
+          --target="$RUNNER_TEMP/tether-upstream" -r upstream/requirements-linux-x64.lock
       - name: Checkout original Tether source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
