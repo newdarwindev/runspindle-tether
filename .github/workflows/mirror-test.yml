@@ -1,9 +1,8 @@
-# Planned contents: Fake Slack event, duplicate/retry/edit and masking tests; not implemented.
-# Current scope: explicit blocked gate, no product success claimed.
+# Offline source, durable journal and independently observed synthetic destination.
 name: mirror-test
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/tether-lanes-*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,12 +10,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  acceptance-blocked:
-    runs-on: [self-hosted, linux, x64, runspindle-isolated, strix]
+  disposable:
+    name: mirror-test / disposable
+    runs-on: ["${{ format('runspindle-strix-direct-{0}-{1}-mirror-test', github.run_id, github.run_attempt) }}"]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Require implementation and acceptance
-        run: python3 tools/acceptance_gate.py mirror-test
+      - name: Check disposable mirroring and reconciliation
+        run: |
+          python3 -B -m tools.check_mirror_ci
+          python3 -B -O -m tools.check_mirror_ci

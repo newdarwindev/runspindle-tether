@@ -39,10 +39,19 @@ for path in (root / ".github/workflows").glob("*.yml"):
     direct_validation = (
         path.name == "validation.yml"
         and hashlib.sha256(path.read_bytes()).hexdigest()
-        == "95ee02dd754de11898a3e1953a72ab7e6de52ba8ec2fa30e71e661d316d46a2b"
+        == "6f346d2dfccf0756164c798423db0c30936823990be47137337c75f9b234e5ee"
     )
+    direct_tether_lanes = {
+        "tether-ci.yml": "b271936e3031073493ae8af4a5eed89408cd81fb7f8b58b4657afa37169e58ab",
+        "mirror-test.yml": "bf77101f74c5a54d533c1979dac4413a073630a3fa6ed44d01860139d6b6e643",
+    }
+    direct_tether_lane = hashlib.sha256(
+        path.read_bytes()
+    ).hexdigest() == direct_tether_lanes.get(path.name)
     assert lanes and (
-        direct_validation or all(lane in allowed_lanes for lane in lanes)
+        direct_validation
+        or direct_tether_lane
+        or all(lane in allowed_lanes for lane in lanes)
     ), path
     assert "pull_request_target:" not in text and "pull_request:" not in text, path
     assert "persist-credentials: false" in text, path
