@@ -1,17 +1,17 @@
 """Original upstream SQLModel/SQLite, synthetic provider; no application startup."""
 
 import asyncio
-from contextlib import closing
 import dataclasses
 import importlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
+from pathlib import Path
 from typing import Any
 
 from sqlmodel import select
