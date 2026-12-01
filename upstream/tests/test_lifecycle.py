@@ -31,7 +31,7 @@ payload={'text':'synthetic final','platform':'slack','turn_id':'turn'}
 action=VerifiedAction('event','actor','workspace','channel','thread','message',session.id,'host',1,'output',digest(payload))
 async def observe(*args): return 'unknown'
 async def effect(): return None
-asyncio.run(Outbox(lambda _:True,observe)(action,payload,effect))
+asyncio.run(Outbox(lambda _:True,observe,require_clean=lambda _:None)(action,payload,effect))
 def snapshot():
  with get_session() as db:
   return [(x.id,x.status,x.payload) for x in db.exec(select(BridgeDelivery)).all()]
