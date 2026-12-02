@@ -42,3 +42,13 @@ does not substitute for grants.
 The [message_deleted schema](https://docs.slack.dev/reference/events/message/message_deleted/)
 does not establish a deleter identity. Deletes remain denied. This partial lane
 therefore does not complete issue #8 or establish production readiness.
+
+For bounded Console replay, SignedRevisionIngress accepts an optional ProjectionWriter.
+Its separate SQLite family requires a mapper and Ed25519 signer on every writer
+restart. Existing signed-revision stores continue to use their original schema.
+The mapper receives only the canonical, sanitized admission envelope. The store
+checks task, revision, host, workspace and epoch before signing a passive synthetic
+record. Its payload, digest and signature commit with the provider version.
+RevisionProducer opens that store read-only and binds its challenge response,
+snapshot and inclusive range to the selected identity and admitted head. This
+lane exercises disconnected replay. Live event delivery remains unqualified.
