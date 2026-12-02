@@ -65,6 +65,24 @@ no database bootstrap, capacity and interruption privacy. They are not live Slac
 acceptance or full migration proof. Generic upstream singleton startup occurs only
 in a temporary synthetic database test of original worker exclusion.
 
+`upstream/tests/test_original_outbox_contention.py` first admits a signed
+synthetic request through the compatibility ingress in a fresh process. Each
+original-output worker derives its current authority from that retained SQLite
+revision/head, including the same actor, workspace, channel, thread, message,
+host, lease and owner-issued operation ID. Two fresh original SlackBridge
+callbacks then race before the first reservation against the actual original
+SQLite table and an independent synthetic peer table. The fixture checks one
+task revision, one retained output attempt and one exact original-thread post,
+then reopens in a third process for passive readback without reposting. A peer
+worker changes only the thread ID, leaving every other output binding identical;
+before the first reservation and after restart it makes zero posts or
+reservations. The compatibility
+admission race in `tests/test_admission.py` independently checks two competing
+first revisions and a rejected peer-thread replay after reopening. These
+synthetic checks join existing boundaries through a trusted test authority;
+they do not establish production ingress-to-output authentication or a
+provider-issued Slack receipt.
+
 Do not delete compatibility effect/feedback code yet. Authenticated process IPC,
 original platform transport privacy and independent readback, replacement of old
 owner paths, supported surface parity, source revocation/feedback consent, process
