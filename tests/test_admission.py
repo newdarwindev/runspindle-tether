@@ -364,7 +364,24 @@ finally: app.close()
                 self.assertEqual(child.returncode, 0, stderr)
                 results.append(stdout.strip())
             self.assertEqual(sorted(results), ["admitted", "rejected"])
+            [retained] = self.app.envelopes()
+            self.assertEqual(retained["binding"]["task_id"], "task-1")
+            self.assertEqual(retained["binding"]["revision"], 1)
+            with sqlite3.connect(self.path) as observer:
+                self.assertEqual(
+                    observer.execute("SELECT COUNT(*) FROM revisions").fetchone(), (1,)
+                )
+                self.assertEqual(
+                    observer.execute("SELECT task,revision FROM heads").fetchall(),
+                    [("task-1", "1")],
+                )
+            # A new process must not turn a peer thread into a second source
+            # for the same task, even after the first reservation is durable.
+            self.fresh_process(
+                event(event_id="peer", thread_id="peer-thread"), "rejected"
+            )
             self.assertEqual(len(self.app.envelopes()), 1)
+            self.calls.assert_not_called()
         finally:
             for child in children:
                 if child.poll() is None:
