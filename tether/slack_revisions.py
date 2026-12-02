@@ -168,6 +168,18 @@ class _RevisionProof:
     content_sha256: str
 
 
+@dataclass(frozen=True)
+class AdmittedRevision:
+    """Authenticated, newly retained provider revision for a trusted parent."""
+
+    event_id: str
+    message_id: str
+    task_id: str
+    revision: int
+    kind: str
+    text: str
+
+
 class _RevisionStore(SemanticAdmission):
     STORE_SCHEMA = REVISION_SCHEMA
     STORE_FAMILY = 1413545988
@@ -421,7 +433,13 @@ class SignedRevisionIngress(SlackMessageVerifier):
     def close(self) -> None:
         self.admission.close()
 
-    def ingest(self, raw: bytes, headers: tuple[tuple[str, str], ...]) -> str:
+    def _ingest(
+        self,
+        raw: bytes,
+        headers: tuple[tuple[str, str], ...],
+        *,
+        parent_policy: bool = False,
+    ) -> tuple[str, _Observation, _RevisionProof]:
         value = self.verify_callback(raw, headers)
         observation = None
         try:
@@ -430,5 +448,28 @@ class SignedRevisionIngress(SlackMessageVerifier):
             pass
         if observation is None:
             raise Rejected("unsupported signed revision")
+        if parent_policy and (
+            not observation.text.strip() or observation.text.strip().startswith("!")
+        ):
+            raise Rejected("commands and empty input require separate hooks")
         normalized, proof = self.admission.prepare(observation, digest(raw))
-        return self.admission.ingest(normalized, proof)
+        return self.admission.ingest(normalized, proof), observation, proof
+
+    def ingest(self, raw: bytes, headers: tuple[tuple[str, str], ...]) -> str:
+        return self._ingest(raw, headers)[0]
+
+    def admit_parent(
+        self, raw: bytes, headers: tuple[tuple[str, str], ...]
+    ) -> AdmittedRevision:
+        """Only a fresh signed create/edit may reach the upstream callback."""
+        status, observation, proof = self._ingest(raw, headers, parent_policy=True)
+        if status != "admitted":
+            raise Rejected("signed revision already retained; reconcile before dispatch")
+        return AdmittedRevision(
+            observation.event_id,
+            observation.message_id,
+            proof.task,
+            proof.revision,
+            observation.kind,
+            observation.text.strip(),
+        )

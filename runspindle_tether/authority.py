@@ -37,6 +37,8 @@ class VerifiedAction:
     lease_epoch: int
     action: str
     payload_sha256: str
+    task_id: str | None = None
+    revision: int | None = None
 
 
 @dataclass
@@ -100,6 +102,16 @@ class AuthorityGate:
             raise Denied("exact supported action and digest required")
         if type(verified.lease_epoch) is not int or verified.lease_epoch < 0:
             raise Denied("exact lease epoch required")
+        if (verified.task_id is None) != (verified.revision is None) or (
+            verified.task_id is not None
+            and (
+                type(verified.task_id) is not str
+                or not 1 <= len(verified.task_id) <= 512
+                or type(verified.revision) is not int
+                or verified.revision < 1
+            )
+        ):
+            raise Denied("complete task revision required")
         invocation = _Invocation(verified, asyncio.current_task())
         token = self._current.set(invocation)
         try:
