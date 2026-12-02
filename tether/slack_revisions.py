@@ -464,7 +464,9 @@ class SignedRevisionIngress(SlackMessageVerifier):
         """Only a fresh signed create/edit may reach the upstream callback."""
         status, observation, proof = self._ingest(raw, headers, parent_policy=True)
         if status != "admitted":
-            raise Rejected("signed revision already retained; reconcile before dispatch")
+            raise Rejected(
+                "signed revision already retained; reconcile before dispatch"
+            )
         return AdmittedRevision(
             observation.event_id,
             observation.message_id,

@@ -9,10 +9,11 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 from tether.admission import Admission, Grant, Identity
 from tether.sanitization import Sanitizer
+from tether.semantic_journal import IntentReferences
 from tether.slack_ingress import (
     MAX_SKEW_SECONDS,
     Route,
@@ -20,7 +21,6 @@ from tether.slack_ingress import (
     SlackMessageVerifier,
 )
 from tether.slack_revisions import SignedRevisionIngress
-from tether.semantic_journal import IntentReferences
 
 from .authority import Denied, VerifiedAction, digest
 
@@ -170,7 +170,7 @@ class SignedRevisionParent:
         clock: Callable[[], int],
         owner: OwnerBinding,
         account_id: str,
-        references: Callable[[dict], IntentReferences | None],
+        references: Callable[[dict[str, Any]], IntentReferences | None],
         authorize: Callable[[Identity, str], Grant | None],
         *,
         sanitizer: Sanitizer | None = None,

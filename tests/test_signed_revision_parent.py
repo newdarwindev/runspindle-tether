@@ -26,10 +26,9 @@ from tests.test_slack_ingress import (
     wire,
 )
 from tests.test_slack_revisions import changed
-from tether.admission import Grant, Identity, Rejected, canonical
+from tether.admission import Grant, Rejected, canonical
 from tether.intent import expected_task_id
 from tether.semantic_journal import IntentReferences
-
 
 SOURCE = dict(
     app_id=ROUTE.app_id,
@@ -85,7 +84,9 @@ def open_parent(root: Path) -> SignedRevisionParent:
 
 
 class SignedRevisionParentTests(unittest.IsolatedAsyncioTestCase):
-    async def test_duplicate_guard_mutation_fails_independent_effect_count(self) -> None:
+    async def test_duplicate_guard_mutation_fails_independent_effect_count(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             parent = open_parent(Path(directory))
             self.addCleanup(parent.close)
@@ -154,13 +155,21 @@ class SignedRevisionParentTests(unittest.IsolatedAsyncioTestCase):
                     db.execute("SELECT * FROM effects ORDER BY revision").fetchall(),
                     [
                         (
-                            CREATE["event_id"], TASK, 1, ROUTE.actor_id,
-                            ROUTE.thread_ts, SOURCE["message_id"],
+                            CREATE["event_id"],
+                            TASK,
+                            1,
+                            ROUTE.actor_id,
+                            ROUTE.thread_ts,
+                            SOURCE["message_id"],
                             CREATE["event"]["text"],
                         ),
                         (
-                            EDIT["event_id"], TASK, 2, ROUTE.actor_id,
-                            ROUTE.thread_ts, SOURCE["message_id"],
+                            EDIT["event_id"],
+                            TASK,
+                            2,
+                            ROUTE.actor_id,
+                            ROUTE.thread_ts,
+                            SOURCE["message_id"],
                             EDIT["event"]["message"]["text"],
                         ),
                     ],
@@ -176,6 +185,8 @@ class SignedRevisionParentTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(parent.close)
 
         async def execute(action: VerifiedAction, payload: object) -> None:
+            if not isinstance(payload, dict):
+                raise AssertionError("expected structured input")
             with closing(sqlite3.connect(root / "effects.sqlite")) as db, db:
                 db.execute(
                     "INSERT INTO effects VALUES (?,?,?,?,?,?,?)",
@@ -198,7 +209,10 @@ class SignedRevisionParentTests(unittest.IsolatedAsyncioTestCase):
         value = CREATE if mode.endswith("create") else EDIT
         raw = wire(value)
         text = (value["event"].get("message") or value["event"])["text"].strip()
-        operation = lambda: gate.effect("send_input", "session", {"text": text})
+
+        async def operation() -> object:
+            return await gate.effect("send_input", "session", {"text": text})
+
         if mode.startswith("replay"):
             with self.assertRaisesRegex(Rejected, "already retained"):
                 await gate.dispatch(raw, headers(raw), operation)
@@ -215,7 +229,10 @@ class SignedRevisionParentTests(unittest.IsolatedAsyncioTestCase):
                 effects.append((action, payload))
 
             gate = AuthorityGate(parent, lambda _: True, execute)
-            for bad in (callback(channel="COTHER"), callback(thread_ts="1900000000.999999")):
+            for bad in (
+                callback(channel="COTHER"),
+                callback(thread_ts="1900000000.999999"),
+            ):
                 raw = wire(bad)
                 with self.assertRaises(Rejected):
                     await gate.dispatch(
