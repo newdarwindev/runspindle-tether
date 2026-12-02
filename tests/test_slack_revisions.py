@@ -73,13 +73,14 @@ class SignedRevisionTests(unittest.TestCase):
         self.network.start()
         self.addCleanup(self.network.stop)
 
-    def open(self) -> SignedRevisionIngress:
+    def open(self, **options: Any) -> SignedRevisionIngress:
         return SignedRevisionIngress(
             self.path,
             SECRET,
             ROUTE,
             lambda: NOW,
             account_id="acct-synthetic",
+            **options,
             authorize=lambda identity, digest: self.allowed.get(digest),
             references=lambda env: IntentReferences(
                 "v3-" + str(env["binding"]["revision"]),
@@ -123,6 +124,83 @@ class SignedRevisionTests(unittest.TestCase):
         with self.assertRaises((Rejected, ValueError)):
             self.send(value, revision)
         self.assertEqual(before, self.dump())
+
+    def test_projection_survives_restart_and_exact_retry(self) -> None:
+        from tether.revision_producer import ProjectionWriter
+
+        self.app.close()
+        self.path = str(Path(self.tmp.name) / "projected.sqlite")
+        identity = dict(
+            task=self.task,
+            host="host",
+            workspace=ROUTE.workspace_id,
+            nativeSession="session",
+            browser="browser",
+            leaseEpoch=1,
+        )
+        projection = dict(
+            revision=1,
+            label="admitted",
+            observedAt=NOW * 1000,
+            connection="online",
+            authority="denied",
+            evidenceClass="synthetic_component",
+            simulated=True,
+            viewUrl=None,
+        )
+        writer = ProjectionWriter(
+            "fixture",
+            lambda envelope: (identity, projection),
+            lambda payload: bytes(64),
+        )
+        self.app = self.open(projection_writer=writer)
+        event = callback(text="synthetic secret canary")
+        before = self.dump()
+        retain = self.app.admission._retained_extension
+
+        def fail_after_projection(*args: Any) -> None:
+            retain(*args)
+            raise RuntimeError("controlled rollback after projection")
+
+        with patch.object(
+            self.app.admission, "_retained_extension", side_effect=fail_after_projection
+        ):
+            with self.assertRaises(RuntimeError):
+                self.send(event, 1)
+        self.assertEqual(self.dump(), before)
+        self.assertEqual(self.send(event, 1), "admitted")
+        self.app.close()
+        query = """
+import sqlite3, sys, json
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as db:
+    print(json.dumps([json.loads(row[0]) for row in db.execute(
+        'SELECT payload FROM console_revisions WHERE source=? AND task=? AND revision=?',
+        ('fixture', sys.argv[2], 1))]))
+"""
+        expected = [
+            dict(
+                version=1,
+                kind="record",
+                source="fixture",
+                identity=identity,
+                revision=1,
+                projection=projection,
+            )
+        ]
+
+        def retained() -> object:
+            return json.loads(
+                subprocess.check_output(
+                    [sys.executable, "-c", query, self.path, self.task], timeout=10
+                )
+            )
+
+        self.assertEqual(retained(), expected)
+        self.app = self.open(projection_writer=writer)
+        self.assertEqual(self.send(event, 1), "duplicate")
+        self.assertEqual(retained(), expected)
+        self.deny(changed(), 2)  # predecessor does not match the signed canary create
 
     def test_chain_retry_and_reopen(self) -> None:
         self.send(callback(), 1)
