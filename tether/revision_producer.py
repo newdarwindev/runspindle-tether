@@ -116,7 +116,9 @@ class ProjectionWriter:
                 "SELECT payload FROM console_revisions WHERE source=? AND task=? AND revision=?",
                 (self.source, task, revision - 1),
             ).fetchone()
-            if previous is None or json.loads(previous[0])["identity"] != identity:
+            if previous is None or _wire(json.loads(previous[0])["identity"]) != _wire(
+                identity
+            ):
                 raise Rejected("Console projection predecessor")
         record = dict(
             version=1,

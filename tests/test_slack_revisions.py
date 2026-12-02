@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,9 @@ from tests.test_slack_ingress import (
 )
 from tether.admission import Grant, Identity, Rejected, canonical
 from tether.intent import expected_task_id
+from tether.revision_producer import ProjectionWriter, RevisionProducer
+from tether.sanitization import Sanitizer
+from tether.schema import SchemaRejected
 from tether.semantic_journal import IntentReferences
 from tether.slack_revisions import SignedRevisionIngress, _order, _version
 
@@ -125,11 +129,9 @@ class SignedRevisionTests(unittest.TestCase):
             self.send(value, revision)
         self.assertEqual(before, self.dump())
 
-    def test_projection_survives_restart_and_exact_retry(self) -> None:
-        from tether.revision_producer import ProjectionWriter
-
-        self.app.close()
-        self.path = str(Path(self.tmp.name) / "projected.sqlite")
+    def projection_fixture(
+        self,
+    ) -> tuple[dict[str, Any], dict[str, Any], ProjectionWriter]:
         identity = dict(
             task=self.task,
             host="host",
@@ -153,6 +155,12 @@ class SignedRevisionTests(unittest.TestCase):
             lambda envelope: (identity, projection),
             lambda payload: bytes(64),
         )
+        return identity, projection, writer
+
+    def test_projection_survives_restart_and_exact_retry(self) -> None:
+        identity, projection, writer = self.projection_fixture()
+        self.app.close()
+        self.path = str(Path(self.tmp.name) / "projected.sqlite")
         self.app = self.open(projection_writer=writer)
         event = callback(text="synthetic secret canary")
         before = self.dump()
@@ -201,6 +209,46 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as db:
         self.assertEqual(self.send(event, 1), "duplicate")
         self.assertEqual(retained(), expected)
         self.deny(changed(), 2)  # predecessor does not match the signed canary create
+
+    def test_projected_store_requires_mapper_and_clean_bound_fields(self) -> None:
+        identity, projection, writer = self.projection_fixture()
+        with self.assertRaises(SchemaRejected):
+            self.open(projection_writer=writer)
+        self.app.close()
+        self.path = str(Path(self.tmp.name) / "projection-denials.sqlite")
+        self.app = self.open(
+            projection_writer=writer, sanitizer=Sanitizer(("redact-me",))
+        )
+        with self.assertRaises(SchemaRejected):
+            self.open()
+        for mapping, key, value in [
+            (identity, "leaseEpoch", True),
+            (identity, "workspace", "different"),
+            (projection, "label", "redact-me"),
+            (projection, "authority", "agent"),
+            (projection, "observedAt", None),
+            (projection, "revision", 2),
+        ]:
+            with self.subTest(field=key), patch.dict(mapping, {key: value}):
+                self.deny(callback(), 1)
+        self.send(callback(), 1)
+        reader = RevisionProducer(Path(self.path), writer.source, identity, writer.sign)
+        self.addCleanup(reader.close)
+        with self.assertRaises(Rejected):
+            reader.snapshot(identity)
+        with self.assertRaises(Rejected):
+            reader.open(dict(identity, host="other"), "a" * 64, None)
+        auth = reader.open(identity, "b" * 64, None)
+        self.assertEqual(auth["payload"]["headRevision"], 1)
+        self.assertEqual(reader.range(identity, 1, 1), [reader.snapshot(identity)])
+        with self.assertRaises(Rejected):
+            reader.range(identity, 1, 2)
+        with self.assertRaises(sqlite3.OperationalError):
+            reader.db.execute("DELETE FROM console_revisions")
+        self.app.admission.db.execute("UPDATE console_revisions SET sha256='corrupt'")
+        with self.assertRaises(Rejected):
+            reader.snapshot(identity)
+        self.deny(callback(), 1)
 
     def test_chain_retry_and_reopen(self) -> None:
         self.send(callback(), 1)
