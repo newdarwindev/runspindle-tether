@@ -144,6 +144,29 @@ admission are denied before the callback. This covers signed ordinary creates.
 Provider edit/delete ordering and the authenticated production effect
 transport remain separate work. No live Slack or native runtime was used.
 
+### Opt-in signed revision parent
+
+`SignedRevisionParent.open` connects the existing signed create/edit store to
+the same `AuthorityGate` input callback. This is a separate versioned store;
+it cannot adopt a create-only admission database. `admit_parent` returns the
+task, revision, event, message and text only after signed transport verification,
+exact route and current grant checks, and one atomic durable admission. A
+duplicate or old create/edit replay never reaches the callback. The gate carries
+task and revision in `VerifiedAction` for the injected Core authority check;
+it still requires current authority immediately before the effect. Commands,
+empty input, deletions, wrong owner and unsupported mutations deny.
+
+`python3.14 -B -m unittest tests.test_signed_revision_parent
+tests.test_signed_upstream_parent tests.test_slack_revisions` exercises fresh
+processes for create, edit and both replays, plus wrong scope, forged signature,
+owner change and a replay-disposition mutation detected by the independent
+effect counter. Repeat with `-O`. This is an offline parent callable using
+synthetic signing, grants, Core authority and effect storage. The actual
+original-platform listener, cross-process authenticated IPC, native Core
+authority adapter, production Slack actor attribution and upstream callback
+execution remain unqualified. A provider deletion without the deleter identity
+remains denied. Tether #8 and #3 stay open.
+
 Local verification used base `bb1aa8695896f54057d1b64aab5eac6288cc2e73`,
 Python 3.13.18 on macOS arm64, and the upstream revisions specified above.
 The compatibility suite passed 528 tests with seven skips in each of normal
