@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlmodel import select
 
 from .authority import Denied, VerifiedAction, digest
+from .projection_sources import OriginalProjectionProcessor, PreparedProjectionSources
 
 get_session = importlib.import_module("tether.db").get_session
 BridgeDelivery = importlib.import_module("tether.models").BridgeDelivery
@@ -46,10 +47,16 @@ class Outbox:
         authorize: Callable[[VerifiedAction], bool],
         observe: Callable[[VerifiedAction, object], Awaitable[str]],
         *,
-        require_clean: Callable[[object], None] | None = None,
+        require_clean: Callable[[object], None]
+        | PreparedProjectionSources
+        | None = None,
     ) -> None:
         self.authorize, self.observe = authorize, observe
-        self.require_clean = require_clean
+        self.require_clean = (
+            OriginalProjectionProcessor(require_clean).check_output
+            if isinstance(require_clean, PreparedProjectionSources)
+            else require_clean
+        )
 
     def _allowed(self, action: VerifiedAction) -> None:
         if self.authorize(action) is not True:

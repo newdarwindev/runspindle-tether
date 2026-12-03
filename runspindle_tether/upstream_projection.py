@@ -1,25 +1,12 @@
-"""Compatibility-side privacy adapter for immutable, pinned upstream checkouts."""
+"""Compatibility-side policy for upstream-prepared signed parents."""
 
-import json
-import subprocess
-import sys
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-from runspindle_tether.source_gate import verify
-from tether.sanitization import Limits, Sanitizer, UnsafeProjection
-
-
-@dataclass(frozen=True)
-class PreparedProjectionSources:
-    """Trusted source and dependency roots selected by the signed parent."""
-
-    tether_root: Path
-    agent_root: Path
-    dependencies: Path
-    secrets: tuple[str, ...] = ()
-    limits: Limits = Limits()
+from runspindle_tether.projection_sources import (
+    OriginalProjectionProcessor,
+    PreparedProjectionSources,
+)
+from tether.sanitization import Sanitizer, UnsafeProjection
 
 
 def projection_policy(
@@ -34,36 +21,13 @@ class UpstreamProjectionSanitizer(Sanitizer):
     """Inject into Admission and ProviderJournal in the compatibility process."""
 
     def __init__(self, sources: PreparedProjectionSources) -> None:
-        super().__init__(sources.secrets, sources.limits)
-        tether_root, agent_root = sources.tether_root, sources.agent_root
-        root = Path(__file__).resolve().parents[1]
-        for path, name in ((tether_root, "tether"), (agent_root, "agent-tether")):
-            verify(path.resolve(), name, root / "upstream/pins.json")
-        self._command = [
-            sys.executable,
-            "-I",
-            "-B",
-            "-S",
-            *(["-O"] if sys.flags.optimize else []),
-            str(root / "runspindle_tether/_projection_worker.py"),
-            str(tether_root.resolve() / "agent"),
-            str(agent_root.resolve() / "src"),
-            str(sources.dependencies.resolve(strict=True)),
-        ]
+        super().__init__(sources.secrets)
+        self.original = OriginalProjectionProcessor(sources)
 
     def _upstream(self, value: object, mode: str) -> Any:
         try:
-            result = subprocess.run(
-                [*self._command, mode],
-                input=json.dumps(value, allow_nan=False).encode(),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-                env={},
-                check=True,
-            )
-            return json.loads(result.stdout)
-        except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+            return self.original.apply(value, mode)
+        except ValueError:
             pass
         raise UnsafeProjection("upstream projection unavailable")
 

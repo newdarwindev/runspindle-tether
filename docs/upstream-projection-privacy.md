@@ -25,7 +25,13 @@ collection is enabled. Formatting runs at read time so a formatted view does
 not replace retained text. A provider journal constructed with that admission
 inherits its policy. Explicit journal policies take precedence. Standalone
 journals use their existing default. Immutable envelopes and accepted payload
-metadata must already be clean. Configured-secret byte checks on accepted
+metadata must already be clean. The original BridgeDelivery outbox accepts the same prepared sources through
+its existing `require_clean` parameter. It checks the exact immutable record
+against both policies before reservation, and again before the original Slack
+client can submit it. A disposable original-database test rejects a configured
+credential and an unlisted bearer value with zero rows and sends, then
+observes one clean reservation and exactly one post to the selected thread.
+Configured-secret byte checks on accepted
 artifact content continue to use the compatibility sanitizer.
 
 ## Reproduce the isolated evidence

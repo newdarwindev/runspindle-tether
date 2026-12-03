@@ -23,7 +23,8 @@ from tether.slack_ingress import (
 from tether.slack_revisions import SignedRevisionIngress
 
 from .authority import Denied, VerifiedAction, digest
-from .upstream_projection import PreparedProjectionSources, projection_policy
+from .projection_sources import PreparedProjectionSources
+from .upstream_projection import projection_policy
 
 
 @dataclass(frozen=True)
