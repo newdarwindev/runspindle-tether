@@ -183,6 +183,8 @@ class ProviderJournal:
         resolve: Callable[[str, str], Destination | None] | None = None,
         sanitizer: Sanitizer | None = None,
     ) -> None:
+        if sanitizer is None and admission is not None:
+            sanitizer = admission.sanitizer
         self.sanitizer = sanitizer if sanitizer is not None else Sanitizer()
         self.admission = admission
         self.authorize = authorize
