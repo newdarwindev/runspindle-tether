@@ -128,8 +128,8 @@ def probe() -> None:
     from dataclasses import replace
     from unittest.mock import patch
 
+    from runspindle_tether.projection_sources import PreparedProjectionSources
     from runspindle_tether.signed_parent import OwnerBinding, SignedInputAuthenticator
-    from runspindle_tether.upstream_projection import PreparedProjectionSources
     from tests.test_provider_journal import DEST, PAYLOAD, DurableFake, envelope, route
     from tests.test_signed_upstream_parent import authority
     from tests.test_slack_ingress import NOW, ROUTE, SECRET, callback, headers, wire
