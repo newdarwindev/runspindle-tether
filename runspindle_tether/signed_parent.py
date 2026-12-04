@@ -23,6 +23,8 @@ from tether.slack_ingress import (
 from tether.slack_revisions import SignedRevisionIngress
 
 from .authority import Denied, VerifiedAction, digest
+from .projection_sources import PreparedProjectionSources
+from .upstream_projection import projection_policy
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,7 @@ class SignedInputAuthenticator:
         owner: OwnerBinding,
         authorize: Callable[[Identity, str], Grant | None],
         *,
-        sanitizer: Sanitizer | None = None,
+        sanitizer: Sanitizer | PreparedProjectionSources | None = None,
         max_skew_seconds: int = MAX_SKEW_SECONDS,
     ) -> SignedInputAuthenticator:
         """Own the existing durable ingress for this exact selected owner."""
@@ -92,7 +94,7 @@ class SignedInputAuthenticator:
             route,
             clock,
             bound_grant,
-            sanitizer,
+            projection_policy(sanitizer),
             max_skew_seconds,
         )
         parent._retained = (owner, ingress)
@@ -173,7 +175,7 @@ class SignedRevisionParent:
         references: Callable[[dict[str, Any]], IntentReferences | None],
         authorize: Callable[[Identity, str], Grant | None],
         *,
-        sanitizer: Sanitizer | None = None,
+        sanitizer: Sanitizer | PreparedProjectionSources | None = None,
         max_skew_seconds: int = MAX_SKEW_SECONDS,
     ) -> SignedRevisionParent:
         owner.validate()
@@ -195,7 +197,7 @@ class SignedRevisionParent:
             account_id=account_id,
             references=references,
             authorize=bound_grant,
-            sanitizer=sanitizer,
+            sanitizer=projection_policy(sanitizer),
             max_skew_seconds=max_skew_seconds,
         )
         return cls(owner, ingress)

@@ -82,7 +82,7 @@
     "docs/mirroring-audit-original-evidence.json": "04e7580b6a685a77d1f92736e9fe847b12605f93c1905a1dead2cf8a1487315f",
     "docs/mirroring-coverage.json": "605f5aad22b51a76442e6e8c2866aa67eae00d83ce349578a83fa59781f09876",
     "docs/slack-wire-evidence.json": "78f896ab7ff4596b916204a7b8337a24a7f42b39106a188b7e8bbd8836c1cff6",
-    "hygiene.json": "b4caa689d55141b6675c78a362af6b3da9e52fbae4ad828c969b652f35e96109",
+    "hygiene.json": "65d2276d06b1920c7e97b2ea29b3a3c25c84533df4abac9e7b38b6829a68fc81",
     "provenance.json": "a2587426537e4102ceb984240fd66c87f2feab4fdaf5b7defac39824a26c243e",
     "requirements-quality.txt": "9cbe1331549216b953f2922f1e8321357ca82bb985e1ea595c87fcee8a8fdc84",
     "specs/README.md": "4932469d43273a5618cae20cea8a747ff6f1387bf21d2fdd21e82776bdb7f80e",
@@ -93,7 +93,7 @@
     "tests/test_provider_journal.py": "3df5ec9a5e6bec13d5a58ae7ffd6d3c96b7432d9a0e3b12e9d2f8eb755dece58",
     "tests/test_sanitization.py": "07fa95cf0e862fdedaa0111ee55595306ba8d8f2334869273da53ece101bd32c",
     "tests/test_slack_wire.py": "a761cbe84739b9a3702def7b2a749870addb7f00f625f932cf7c5924716c921a",
-    "tether/journal.py": "22635c839ce33aee380868b97fbfc70a28950d574a01f499cc2cd07983ebd621",
+    "tether/journal.py": "7ed0712bc9db599d5853e4d44a1f8a0c505f5c533241a2ef5cbbae82ad484db2",
     "tether/native_testing.py": "d92efe289d54fe66c5157ccb2d2ea2fd3bf15a2470e8ff35ffe154a1f07ca755",
     "tether/sanitization.py": "01f9ee686a0a3d2dd4cca9af19805792661a140d6e7c1aabf40ac0b6626e7351",
     "tether/slack_wire.py": "de839349120f03a37fd590ddafecc1afa94f01f328766dd3be5e0b66645a252d",
@@ -232,6 +232,11 @@
       "specs/README.md": "c1c2cb4a2b94f514df30f0b0b218b18f04885c10be7f4319a87960cb64d02df9"
     },
     "evidence": "docs/offline-mirroring-evidence.json"
+  },
+  "upstream_suite_failure_category_continuity": {
+    "scope": "Refresh the current hygiene inventory hash for bounded upstream suite failure categories. Earlier audit validation remains historical; this change does not claim upstream qualification or live acceptance.",
+    "previous_hygiene_sha256": "b4caa689d55141b6675c78a362af6b3da9e52fbae4ad828c969b652f35e96109",
+    "live_acceptance": "not_run"
   },
   "wire_bridge_continuity": {
     "scope": "Current shared validation extraction hash only. Historical validation results remain historical; the separate wire bridge tests do not qualify live Slack or Core composition.",

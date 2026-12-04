@@ -2,12 +2,20 @@
 
 import asyncio
 import importlib
+import importlib.metadata
+import inspect
+import json
 import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 from runspindle_tether.authority import AuthorityGate, Denied, VerifiedAction, digest
+from runspindle_tether.projection_sources import PreparedProjectionSources
 from runspindle_tether.upstream_outbox import DeliveryCancelled, Outbox
 from runspindle_tether.upstream_runtime import Sidecar
 from runspindle_tether.upstream_slack_output import SlackOutput
@@ -93,6 +101,45 @@ class SlackOutputTests(unittest.IsolatedAsyncioTestCase):
             await self.invoke()
         self.assertEqual(self.posts, [("channel", "thread", "synthetic final")])
         logger.assert_not_called()
+
+    async def test_prepared_privacy_reaches_original_ledger_and_slack_client(
+        self,
+    ) -> None:
+        canary = "fixture-original-credential"
+        sources = PreparedProjectionSources(
+            Path(inspect.getfile(importlib.import_module("tether"))).parents[2],
+            Path(inspect.getfile(importlib.import_module("agent_tether"))).parents[2],
+            Path(str(importlib.metadata.distribution("pydantic").locate_file(""))),
+            (canary,),
+        )
+        box = Outbox(self.box.authorize, self.box.observe, require_clean=sources)
+        self.client.outbox = box
+        clean_action = self.action
+        with closing(sqlite3.connect(Path(self.temp.name) / "sessions.db")) as db:
+            for text in (canary, "Bearer fixture-original-unlisted"):
+                payload = dict(self.payload, text=text)
+                self.action = replace(clean_action, payload_sha256=digest(payload))
+                with self.assertRaises(Denied):
+                    await self.gate.dispatch(
+                        b"synthetic-original-authenticated",
+                        (),
+                        lambda: self.sidecar.final_output(
+                            "session", text, "turn", "slack"
+                        ),
+                    )
+                self.assertEqual(self.posts, [])
+                self.assertEqual(
+                    db.execute("SELECT * FROM bridge_deliveries").fetchall(), []
+                )
+            self.action = clean_action
+            await self.invoke()
+            self.assertEqual(self.posts, [("channel", "thread", "synthetic final")])
+            [(stored, attempts)] = db.execute(
+                "SELECT payload,attempts FROM bridge_deliveries"
+            )
+            self.assertEqual(attempts, 1)
+            self.assertEqual(json.loads(stored)["payload"], self.payload)
+            self.assertNotIn(canary, stored)
 
     async def test_unscoped_original_method_cannot_send(self) -> None:
         await self.bridge.on_output("session", "synthetic final", {})

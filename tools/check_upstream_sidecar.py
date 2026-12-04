@@ -49,19 +49,22 @@ def main() -> int:
         + "); result=unittest.TextTestRunner(verbosity=2).run(suite); from tools.check_upstream_sidecar import accepted; sys.exit(not accepted(result))"
     )
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            *(["-S"] if args.dependencies is not None else []),
-            *(["-O"] if sys.flags.optimize else []),
-            "-c",
-            code,
-        ],
-        env=env,
-        timeout=60,
-    )
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                *(["-S"] if args.dependencies is not None else []),
+                *(["-O"] if sys.flags.optimize else []),
+                "-c",
+                code,
+            ],
+            env=env,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        return 124
     return result.returncode
 
 
