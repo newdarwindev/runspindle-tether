@@ -45,23 +45,21 @@ class DependencyTests(unittest.TestCase):
 
 class OutcomeTests(unittest.TestCase):
     def test_failed_sidecar_reports_only_finite_outcome(self) -> None:
-        cases = (
+        for outcome, code in (
             (subprocess.TimeoutExpired(["sidecar"], 150), "timeout"),
             (subprocess.CompletedProcess(["sidecar"], 124), "timeout"),
             (subprocess.CompletedProcess(["sidecar"], 1), "child_failed"),
-        )
-        for outcome, code in cases:
+        ):
             with self.subTest(code=code, outcome=type(outcome).__name__):
                 output = io.StringIO()
                 with (
-                    patch.object(
-                        ci.subprocess,
-                        "run",
-                        side_effect=outcome if isinstance(outcome, Exception) else None,
-                        return_value=outcome if not isinstance(outcome, Exception) else None,
-                    ),
+                    patch("tools.check_upstream_ci.subprocess.run") as run_mock,
                     redirect_stderr(output),
                 ):
+                    if isinstance(outcome, Exception):
+                        run_mock.side_effect = outcome
+                    else:
+                        run_mock.return_value = outcome
                     self.assertEqual(ci.run_sidecar(["sidecar"]), 1)
                 self.assertEqual(
                     hygiene.reported_failure(output.getvalue()),
