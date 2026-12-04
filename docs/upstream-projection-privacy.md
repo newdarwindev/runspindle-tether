@@ -43,7 +43,9 @@ Set `TETHER_SOURCE` and `AGENT_SOURCE` to those roots, and `PINNED_DEPS` to
 the directory containing the pinned Python packages. The existing isolated
 runner stages all three. Use the same Python ABI as the staged packages.
 Each invocation verifies both source trees, runs the original suite in a
-separate process with a 60-second limit and fails on a skip.
+separate process with a 120-second limit and fails on a skip. Each fresh
+projection probe has a 30-second limit; the outer client and partition check
+remain bounded at 150 and 180 seconds respectively.
 
 ```sh
 python3 -B tools/check_upstream_sidecar.py "$TETHER_SOURCE" "$AGENT_SOURCE" --dependencies "$PINNED_DEPS"

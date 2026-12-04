@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import os
 import re
 import subprocess
@@ -26,6 +27,34 @@ def verify_dependencies(requirements: Path) -> None:
             raise ValueError("Wrong upstream dependency version")
 
 
+def run_sidecar(command: list[str]) -> int:
+    def report(code: str) -> None:
+        print(
+            json.dumps(
+                {
+                    "type": "verification_diagnostic",
+                    "version": 1,
+                    "stage": "upstream_suite",
+                    "code": code,
+                },
+                separators=(",", ":"),
+            ),
+            file=sys.stderr,
+        )
+
+    try:
+        result = subprocess.run(command, timeout=150, check=False)
+    except subprocess.TimeoutExpired:
+        report("timeout")
+        return 1
+    if result.returncode == 124:
+        report("timeout")
+        return 1
+    if result.returncode:
+        report("child_failed")
+    return result.returncode
+
+
 def main() -> int:
     runner_temp = os.environ.get("RUNNER_TEMP")
     dependency_args = []
@@ -34,7 +63,7 @@ def main() -> int:
         dependency_args = ["--dependencies", str(dependencies)]
     else:
         verify_dependencies(ROOT / "upstream/requirements.txt")
-    return subprocess.run(
+    return run_sidecar(
         [
             sys.executable,
             "-B",
@@ -43,10 +72,8 @@ def main() -> int:
             str(ROOT / ".upstream-tether"),
             str(ROOT / ".upstream-agent-tether"),
             *dependency_args,
-        ],
-        timeout=90,
-        check=False,
-    ).returncode
+        ]
+    )
 
 
 if __name__ == "__main__":

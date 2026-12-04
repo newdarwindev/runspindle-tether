@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import importlib.metadata
+import io
+import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
 from tools import check_upstream_ci as ci
+from tools import hygiene
 
 
 class DependencyTests(unittest.TestCase):
@@ -40,6 +44,35 @@ class DependencyTests(unittest.TestCase):
 
 
 class OutcomeTests(unittest.TestCase):
+    def test_failed_sidecar_reports_only_finite_outcome(self) -> None:
+        cases = (
+            (subprocess.TimeoutExpired(["sidecar"], 150), "timeout"),
+            (subprocess.CompletedProcess(["sidecar"], 124), "timeout"),
+            (subprocess.CompletedProcess(["sidecar"], 1), "child_failed"),
+        )
+        for outcome, code in cases:
+            with self.subTest(code=code, outcome=type(outcome).__name__):
+                output = io.StringIO()
+                with (
+                    patch.object(
+                        ci.subprocess,
+                        "run",
+                        side_effect=outcome if isinstance(outcome, Exception) else None,
+                        return_value=outcome if not isinstance(outcome, Exception) else None,
+                    ),
+                    redirect_stderr(output),
+                ):
+                    self.assertEqual(ci.run_sidecar(["sidecar"]), 1)
+                self.assertEqual(
+                    hygiene.reported_failure(output.getvalue()),
+                    {
+                        "category": "checker_report",
+                        "provenance": "child_output_unverified",
+                        "stage": "upstream_suite",
+                        "code": code,
+                    },
+                )
+
     def test_empty_or_skipped_upstream_suite_is_failure(self) -> None:
         from tools.check_upstream_sidecar import accepted
 

@@ -175,6 +175,7 @@ DIAGNOSTIC_CODES = {
     "compilation": frozenset({"failed"}),
     "mutation": frozenset({"not_detected", "anchor_drift"}),
     "dependency_preparation": frozenset({"unavailable"}),
+    "upstream_suite": frozenset({"timeout", "child_failed"}),
 }
 REPORTED_PROVENANCE = "child_output_unverified"
 

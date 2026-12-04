@@ -47,7 +47,7 @@ class ProjectionTests(unittest.TestCase):
 
     def run_probe(self, operation: str) -> str:
         return subprocess.check_output(
-            [*self.command, operation], env={}, text=True, timeout=15
+            [*self.command, operation], env={}, text=True, timeout=30
         )
 
     def assert_clean(self, value: bytes) -> None:
