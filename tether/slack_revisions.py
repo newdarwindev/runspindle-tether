@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from tether import revision_producer
 from tether.admission import Admission, Grant, Identity, Rejected, canonical
 from tether.intent import decode_intent, digest, expected_task_id
 from tether.sanitization import Sanitizer
@@ -401,6 +402,33 @@ class _RevisionStore(SemanticAdmission):
         )
 
 
+class _ProjectedRevisionStore(_RevisionStore):
+    # A distinct opt-in family prevents an older writer from skipping records.
+    STORE_SCHEMA = REVISION_SCHEMA + revision_producer.SCHEMA
+    STORE_FAMILY = revision_producer.FAMILY
+
+    def __init__(
+        self, path: str, writer: revision_producer.ProjectionWriter, **options: Any
+    ) -> None:
+        self.writer = writer
+        super().__init__(path, **options)
+
+    def _retained_extension(
+        self, raw: bytes, envelope: dict[str, Any], duplicate: bool
+    ) -> None:
+        super()._retained_extension(raw, envelope, duplicate)
+        if duplicate:
+            binding = envelope["binding"]
+            row = self.db.execute(
+                "SELECT payload,sha256 FROM console_revisions WHERE source=? AND task=? AND revision=?",
+                (self.writer.source, binding["task_id"], binding["revision"]),
+            ).fetchone()
+            if row is None or digest(row[0]) != row[1]:
+                raise Rejected("missing or corrupt retained projection")
+        else:
+            self.writer.retain(self.db, envelope, self.sanitizer)
+
+
 class SignedRevisionIngress(SlackMessageVerifier):
     """New opt-in signed own-message edits; old create-only APIs stay unchanged."""
 
@@ -416,18 +444,24 @@ class SignedRevisionIngress(SlackMessageVerifier):
         authorize: Callable[[Identity, str], Grant | None] | None = None,
         sanitizer: Sanitizer | None = None,
         max_skew_seconds: int = MAX_SKEW_SECONDS,
+        projection_writer: revision_producer.ProjectionWriter | None = None,
     ) -> None:
         super().__init__(signing_secret, route, clock, max_skew_seconds)
         _version(route.thread_ts)
         self._owner = object()
-        self.admission = _RevisionStore(
-            path,
+        options: dict[str, Any] = dict(
             route=route,
             account_id=account_id,
             owner=self._owner,
             references=references,
             authorize=authorize,
             sanitizer=sanitizer,
+        )
+
+        self.admission = (
+            _RevisionStore(path, **options)
+            if projection_writer is None
+            else _ProjectedRevisionStore(path, projection_writer, **options)
         )
 
     def close(self) -> None:

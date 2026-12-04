@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,9 @@ from tests.test_slack_ingress import (
 )
 from tether.admission import Grant, Identity, Rejected, canonical
 from tether.intent import expected_task_id
+from tether.revision_producer import ProjectionWriter, RevisionProducer
+from tether.sanitization import Sanitizer
+from tether.schema import SchemaRejected
 from tether.semantic_journal import IntentReferences
 from tether.slack_revisions import SignedRevisionIngress, _order, _version
 
@@ -73,13 +77,14 @@ class SignedRevisionTests(unittest.TestCase):
         self.network.start()
         self.addCleanup(self.network.stop)
 
-    def open(self) -> SignedRevisionIngress:
+    def open(self, **options: Any) -> SignedRevisionIngress:
         return SignedRevisionIngress(
             self.path,
             SECRET,
             ROUTE,
             lambda: NOW,
             account_id="acct-synthetic",
+            **options,
             authorize=lambda identity, digest: self.allowed.get(digest),
             references=lambda env: IntentReferences(
                 "v3-" + str(env["binding"]["revision"]),
@@ -123,6 +128,127 @@ class SignedRevisionTests(unittest.TestCase):
         with self.assertRaises((Rejected, ValueError)):
             self.send(value, revision)
         self.assertEqual(before, self.dump())
+
+    def projection_fixture(
+        self,
+    ) -> tuple[dict[str, Any], dict[str, Any], ProjectionWriter]:
+        identity = dict(
+            task=self.task,
+            host="host",
+            workspace=ROUTE.workspace_id,
+            nativeSession="session",
+            browser="browser",
+            leaseEpoch=1,
+        )
+        projection = dict(
+            revision=1,
+            label="admitted",
+            observedAt=NOW * 1000,
+            connection="online",
+            authority="denied",
+            evidenceClass="synthetic_component",
+            simulated=True,
+            viewUrl=None,
+        )
+        writer = ProjectionWriter(
+            "fixture",
+            lambda envelope: (identity, projection),
+            lambda payload: bytes(64),
+        )
+        return identity, projection, writer
+
+    def test_projection_survives_restart_and_exact_retry(self) -> None:
+        identity, projection, writer = self.projection_fixture()
+        self.app.close()
+        self.path = str(Path(self.tmp.name) / "projected.sqlite")
+        self.app = self.open(projection_writer=writer)
+        event = callback(text="synthetic secret canary")
+        before = self.dump()
+        retain = self.app.admission._retained_extension
+
+        def fail_after_projection(*args: Any) -> None:
+            retain(*args)
+            raise RuntimeError("controlled rollback after projection")
+
+        with patch.object(
+            self.app.admission, "_retained_extension", side_effect=fail_after_projection
+        ):
+            with self.assertRaises(RuntimeError):
+                self.send(event, 1)
+        self.assertEqual(self.dump(), before)
+        self.assertEqual(self.send(event, 1), "admitted")
+        self.app.close()
+        query = """
+import sqlite3, sys, json
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as db:
+    print(json.dumps([json.loads(row[0]) for row in db.execute(
+        'SELECT payload FROM console_revisions WHERE source=? AND task=? AND revision=?',
+        ('fixture', sys.argv[2], 1))]))
+"""
+        expected = [
+            dict(
+                version=1,
+                kind="record",
+                source="fixture",
+                identity=identity,
+                revision=1,
+                projection=projection,
+            )
+        ]
+
+        def retained() -> object:
+            return json.loads(
+                subprocess.check_output(
+                    [sys.executable, "-c", query, self.path, self.task], timeout=10
+                )
+            )
+
+        self.assertEqual(retained(), expected)
+        self.app = self.open(projection_writer=writer)
+        self.assertEqual(self.send(event, 1), "duplicate")
+        self.assertEqual(retained(), expected)
+        self.deny(changed(), 2)  # predecessor does not match the signed canary create
+
+    def test_projected_store_requires_mapper_and_clean_bound_fields(self) -> None:
+        identity, projection, writer = self.projection_fixture()
+        with self.assertRaises(SchemaRejected):
+            self.open(projection_writer=writer)
+        self.app.close()
+        self.path = str(Path(self.tmp.name) / "projection-denials.sqlite")
+        self.app = self.open(
+            projection_writer=writer, sanitizer=Sanitizer(("redact-me",))
+        )
+        with self.assertRaises(SchemaRejected):
+            self.open()
+        for mapping, key, value in [
+            (identity, "leaseEpoch", True),
+            (identity, "workspace", "different"),
+            (projection, "label", "redact-me"),
+            (projection, "authority", "agent"),
+            (projection, "observedAt", None),
+            (projection, "revision", 2),
+        ]:
+            with self.subTest(field=key), patch.dict(mapping, {key: value}):
+                self.deny(callback(), 1)
+        self.send(callback(), 1)
+        reader = RevisionProducer(Path(self.path), writer.source, identity, writer.sign)
+        self.addCleanup(reader.close)
+        with self.assertRaises(Rejected):
+            reader.snapshot(identity)
+        with self.assertRaises(Rejected):
+            reader.open(dict(identity, host="other"), "a" * 64, None)
+        auth = reader.open(identity, "b" * 64, None)
+        self.assertEqual(auth["payload"]["headRevision"], 1)
+        self.assertEqual(reader.range(identity, 1, 1), [reader.snapshot(identity)])
+        with self.assertRaises(Rejected):
+            reader.range(identity, 1, 2)
+        with self.assertRaises(sqlite3.OperationalError):
+            reader.db.execute("DELETE FROM console_revisions")
+        self.app.admission.db.execute("UPDATE console_revisions SET sha256='corrupt'")
+        with self.assertRaises(Rejected):
+            reader.snapshot(identity)
+        self.deny(callback(), 1)
 
     def test_chain_retry_and_reopen(self) -> None:
         self.send(callback(), 1)
