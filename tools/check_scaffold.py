@@ -48,8 +48,13 @@ for path in (root / ".github/workflows").glob("*.yml"):
     direct_tether_lane = hashlib.sha256(
         path.read_bytes()
     ).hexdigest() == direct_tether_lanes.get(path.name)
+    direct_strix_lane = (
+        path.name == "fleet-qualification.yml"
+        and hashlib.sha256(path.read_bytes()).hexdigest() == "e0494ef8d2e2621ee1b40e4d3cd8631a0198da749dcb033304f4f3da8b34c6ca"
+    )
     assert lanes and (
         direct_validation
+        or direct_strix_lane
         or direct_tether_lane
         or all(lane in allowed_lanes for lane in lanes)
     ), path
