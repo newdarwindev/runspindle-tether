@@ -9,7 +9,7 @@ concurrency:
 jobs:
   strix-linux-x64:
     name: strix-linux-x64
-    runs-on: [self-hosted, linux, x64, runspindle-isolated, strix]
+    runs-on: runspindle-strix-direct-${{ github.run_id }}-${{ github.run_attempt }}-strix-linux-x64
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
