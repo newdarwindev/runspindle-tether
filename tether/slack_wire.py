@@ -636,7 +636,18 @@ class WireClient:
         # Every call, including each readback page, requires a fresh exact decision.
         if not authorize_request(request, self.authorize):
             raise WireRejected("request scope not authorized")
-        response = self.transport.exchange(request)
+        try:
+            response = self.transport.exchange(request)
+        except asyncio.CancelledError:
+            raise asyncio.CancelledError(
+                "transport cancelled; outcome unknown"
+            ) from None
+        except GeneratorExit:
+            raise GeneratorExit("transport cancelled; outcome unknown") from None
+        except KeyboardInterrupt:
+            raise KeyboardInterrupt("transport cancelled; outcome unknown") from None
+        except SystemExit:
+            raise SystemExit("transport cancelled; outcome unknown") from None
         headers, result = _response(response, request)
         return response, headers, result
 

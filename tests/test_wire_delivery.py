@@ -12,7 +12,7 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 from tests.test_admission import event, grant, proof
@@ -20,6 +20,7 @@ from tests.test_provider_journal import envelope as legacy_envelope
 from tests.test_slack_upload import MESSAGE, StoredHTTP
 from tether.admission import Admission, Identity, Rejected, canonical
 from tether.journal import ProviderJournal
+from tether.sanitization import Sanitizer
 from tether.slack_upload import UploadObservation
 from tether.testing import Attachment, Destination, Payload
 from tether.wire_delivery import WireDeliveryJournal
@@ -36,20 +37,24 @@ PAYLOAD = Payload(
 def envelope() -> bytes:
     value = json.loads(legacy_envelope())
     value["binding"]["workspace_id"] = "T100"
-    return canonical(value)
+    return cast(bytes, canonical(cast(dict[str, Any], value)))
 
 
 def ingress() -> dict[str, Any]:
-    return event(workspace_id="T100", channel_id="C100", thread_id=IDENTITY.thread_id)
+    return cast(
+        dict[str, Any],
+        event(workspace_id="T100", channel_id="C100", thread_id=IDENTITY.thread_id),
+    )
 
 
 def prepare(
-    base: Path, fault: str = ""
+    base: Path, fault: str = "", sanitizer: Sanitizer | None = None
 ) -> tuple[Admission, StoredHTTP, WireDeliveryJournal]:
     admission = Admission(
         str(base / "admission.db"),
         lambda raw, signature: IDENTITY if signature == proof(raw) else None,
         lambda *_: replace(grant(ingress()), identity=IDENTITY),
+        sanitizer,
     )
     raw = canonical(ingress())
     admission.ingest(raw, proof(raw))
@@ -64,15 +69,17 @@ def prepare(
         if (account, destination) == ("account-1", "destination-1")
         else None,
         lambda request: True,
+        sanitizer=sanitizer,
     )
     return admission, service, journal
 
 
-def worker(base: str, fault: str) -> None:
+def worker(base: str, fault: str, canary: str = "") -> None:
     with patch.object(
         socket, "socket", side_effect=AssertionError("forbidden network")
     ):
-        a, s, j = prepare(Path(base), fault)
+        sanitizer = Sanitizer((canary,)) if canary else None
+        a, s, j = prepare(Path(base), fault, sanitizer)
         try:
             if fault == "outer-gap":
                 with patch.object(
@@ -133,17 +140,23 @@ class WireDeliveryTests(unittest.TestCase):
             self.peer.db.execute("SELECT action,count(*) FROM calls GROUP BY action")
         )
 
+    def assert_no_canary_files(self, base: Path, canary: str) -> None:
+        for path in base.iterdir():
+            if path.is_file():
+                self.assertNotIn(canary.encode(), path.read_bytes(), str(path))
+
     def child(
-        self, fault: str = "", base: Path | None = None
+        self, fault: str = "", base: Path | None = None, canary: str = ""
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 sys.executable,
                 *(["-O"] if sys.flags.optimize else []),
                 "-c",
-                "from tests.test_wire_delivery import worker; import sys; worker(sys.argv[1],sys.argv[2])",
+                "from tests.test_wire_delivery import worker; import sys; worker(sys.argv[1],sys.argv[2],sys.argv[3] if len(sys.argv)>3 else '')",
                 str(self.base if base is None else base),
                 fault,
+                canary,
             ],
             cwd=ROOT,
             text=True,
@@ -151,6 +164,66 @@ class WireDeliveryTests(unittest.TestCase):
             timeout=10,
             check=False,
         )
+
+    def test_configured_url_canary_is_not_retained_and_fresh_process_recovers(
+        self,
+    ) -> None:
+        canary = "synthetic-readback-secret+octet"
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            sanitizer = Sanitizer((canary,))
+            admission, peer, journal = prepare(base, "secret:download", sanitizer)
+            try:
+                result = journal.send(envelope(), PAYLOAD)
+                self.assertEqual(result.state, "unknown")
+                self.assertNotIn(canary, repr(result))
+                self.assert_no_canary_files(base, canary)
+            finally:
+                journal.close()
+                peer.close()
+                admission.close()
+
+            recovered = self.child(base=base, canary=canary)
+            self.assertEqual(
+                recovered.returncode, 0, recovered.stdout + recovered.stderr
+            )
+            self.assertEqual(json.loads(recovered.stdout)["state"], "content_confirmed")
+            self.assertNotIn(canary, recovered.stdout + recovered.stderr)
+            self.assert_no_canary_files(base, canary)
+
+    def test_cancellation_error_canary_is_not_retained_or_replayed_after_restart(
+        self,
+    ) -> None:
+        canary = "SYNTHETIC_WIRE_CANARY_82"
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            sanitizer = Sanitizer((canary,))
+            admission, peer, journal = prepare(base, "cancel-secret:upload", sanitizer)
+            try:
+                with self.assertRaises(KeyboardInterrupt) as raised:
+                    journal.send(envelope(), PAYLOAD)
+                self.assertNotIn(canary, str(raised.exception))
+                self.assertEqual(
+                    dict(
+                        peer.db.execute(
+                            "SELECT action,count(*) FROM calls GROUP BY action"
+                        )
+                    ),
+                    {"allocate": 1, "upload": 1},
+                )
+                self.assert_no_canary_files(base, canary)
+            finally:
+                journal.close()
+                peer.close()
+                admission.close()
+
+            recovered = self.child(base=base, canary=canary)
+            self.assertEqual(
+                recovered.returncode, 0, recovered.stdout + recovered.stderr
+            )
+            self.assertEqual(json.loads(recovered.stdout)["state"], "unknown")
+            self.assertNotIn(canary, recovered.stdout + recovered.stderr)
+            self.assert_no_canary_files(base, canary)
 
     def test_exact_actual_wire_bridge_and_recovery_only_reads(self) -> None:
         result = self.journal.send(envelope(), PAYLOAD)

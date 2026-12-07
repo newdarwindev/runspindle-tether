@@ -1,0 +1,62 @@
+{
+  "issue": "newdarwindev/runspindle-tether#82",
+  "evidence_class": "local_synthetic_privacy_and_recovery_component_tests",
+  "base_revision": "2fc99192dd151fb8effdf4b1b56b591af86dcb6e",
+  "toolchain": {
+    "python": "3.14.8",
+    "sqlite": "3.53.4",
+    "ruff": "0.14.5"
+  },
+  "commands": [
+    "python3 -m unittest tests.test_slack_ingress tests.test_wire_delivery tests.test_slack_upload tests.test_sanitization -q",
+    "/srv/builds/runspindle-quality/pr114-quality-env/bin/ruff check tether/slack_wire.py tests/test_slack_ingress.py tests/test_slack_upload.py tests/test_wire_delivery.py",
+    "/srv/builds/runspindle-quality/pr114-quality-env/bin/ruff format --check tether/slack_wire.py tests/test_slack_ingress.py tests/test_slack_upload.py tests/test_wire_delivery.py",
+    "python3 tools/check_scaffold.py",
+    "RUNSPINDLE_TETHER_V1_SOURCE=/home/standard/Projects/runspindle-tether-v1-pin-040b71f-20261127 python3 -m unittest discover -s tests -q",
+    "RUNSPINDLE_TETHER_V1_SOURCE=/home/standard/Projects/runspindle-tether-v1-pin-040b71f-20261127 python3 -O -m unittest discover -s tests -q",
+    "/srv/builds/runspindle-quality/pr114-quality-env/bin/mypy --strict --follow-imports=skip tether/slack_wire.py tests/test_slack_ingress.py tests/test_slack_upload.py tests/test_wire_delivery.py"
+  ],
+  "results": {
+    "focused_tests": "passed; 97 tests",
+    "ruff_check": "passed",
+    "ruff_format": "passed after formatting",
+    "scaffold": "passed",
+    "normal_tests": "passed; 576 tests, 1 skipped",
+    "optimized_tests": "passed; 576 tests, 1 skipped",
+    "strict_mypy": "passed; 4 files"
+  },
+  "covered": [
+    "authenticated canary text excluded from persisted ingress records and fresh-process duplicate output",
+    "configured canary returned in an encoded readback URL excluded from retained stores and outputs; fresh process recovers exact content without resend",
+    "transport KeyboardInterrupt canary scrubbed while cancellation category and unknown-outcome recovery remain intact",
+    "SQLite stores and process outputs independently scanned"
+  ],
+  "not_run": [
+    "live Slack/provider requests",
+    "native adapter qualification",
+    "deployment",
+    "remote CI"
+  ],
+  "aggregate_validation": {
+    "status": "partial",
+    "earlier_run": "failed due to missing PATH ruff, missing pinned ESLint dependency, missing exact v1 source environment, and stale current-source audit digest; digest and manifest were corrected, then full suites passed with exact v1 source supplied",
+    "not_run_after_fix": [
+      "tools/validate.py aggregate wrapper",
+      "remote CI"
+    ]
+  },
+  "source_sha256": {
+    "tether/slack_wire.py": "68f281682ac581dc5e87b4ed4de09119bd98f63f30e7e075a5178e8f49999edf",
+    "tests/test_slack_ingress.py": "becad45991d62487fb5aed7eeec0f8cac52aa09df76c274a8360952ebdf4dea6",
+    "tests/test_slack_upload.py": "a11de7bfad5520284837a336c5bd7ebdbaa59bf0055020f01a6562b851179b8d",
+    "tests/test_wire_delivery.py": "03c3ea8a7279bcbc100d8a14c79b311ddfdd325ee655384ceb65d605df1c3c27"
+  },
+  "limitations": [
+    "One full-suite test remains skipped. The migration tests require the exact prepared v1 source path, which was supplied for these runs.",
+    "Live Slack/provider requests",
+    "native adapter qualification",
+    "deployment",
+    "remote CI",
+    "the aggregate validator was not rerun after provisioning PATH; its static-quality lane also requires the repository-pinned ESLint installation and upstream lanes require their pinned material"
+  ]
+}
