@@ -7,6 +7,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -378,6 +379,24 @@ def complete_empty_receipts(
         results[name] = "success" if value["status"] == "passed" else "failure"
 
 
+def component_timings(checks: list[dict[str, Any]]) -> Iterator[str]:
+    """Report existing bounded timings without logs, inputs, or check verdicts."""
+    for check in checks:
+        identity = check.get("id")
+        wall = check.get("wall_seconds")
+        cpu = check.get("child_cpu_seconds")
+        if not isinstance(identity, str) or not hygiene.SAFE_ID.fullmatch(identity):
+            continue
+        if not all(
+            (type(value) is int or type(value) is float)
+            and 0 <= value <= 86400
+            and math.isfinite(value)
+            for value in (wall, cpu)
+        ):
+            continue
+        yield f"component_timing check={identity} wall_s={wall:.3f} child_cpu_s={cpu:.3f}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=(*PARTITIONS, "aggregate", "aggregate-empty"))
@@ -453,6 +472,9 @@ def main() -> int:
         if args.output:
             with args.output.open("a") as stream:
                 stream.write("receipt=" + encoded + "\n")
+            if args.action == "component":
+                for line in component_timings(value["checks"]):
+                    print(line, flush=True)
         else:
             print(json.dumps(value, sort_keys=True))
     if value["status"] != "passed":

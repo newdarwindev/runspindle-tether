@@ -21,6 +21,22 @@ CANARY = "PRIVATE_CANARY_URL_TOKEN"
 
 
 class PartitionDiagnosticsTests(unittest.TestCase):
+    def test_component_timings_keep_only_bounded_numeric_diagnostics(self) -> None:
+        good = {"id": "python-tests", "wall_seconds": 1.25, "child_cpu_seconds": 0.5}
+        checks: list[dict[str, Any]] = [
+            {**good, "reason": CANARY, "exit_code": 1, "status": "failed"},
+            {**good, "id": "unsafe/" + CANARY},
+            {**good, "wall_seconds": float("nan")},
+            {**good, "wall_seconds": -1},
+            {**good, "wall_seconds": 10**100},
+            {**good, "child_cpu_seconds": True},
+            {"id": "distributable-build", "status": "not_applicable"},
+        ]
+        self.assertEqual(
+            list(gate.component_timings(checks)),
+            ["component_timing check=python-tests wall_s=1.250 child_cpu_s=0.500"],
+        )
+
     def setUp(self) -> None:
         self.manifests = gate.manifests()
         self.image = self.manifests[0]["image"]
