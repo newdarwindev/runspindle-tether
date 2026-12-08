@@ -1,3 +1,4 @@
+---
 name: candidate-fleet-qualification
 on:
   workflow_dispatch:
