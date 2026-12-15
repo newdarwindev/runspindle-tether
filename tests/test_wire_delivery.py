@@ -12,7 +12,7 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from unittest.mock import patch
 
 from tests.test_admission import event, grant, proof
@@ -37,14 +37,15 @@ PAYLOAD = Payload(
 def envelope() -> bytes:
     value = json.loads(legacy_envelope())
     value["binding"]["workspace_id"] = "T100"
-    return cast(bytes, canonical(cast(dict[str, Any], value)))
+    encoded: bytes = canonical(value)
+    return encoded
 
 
 def ingress() -> dict[str, Any]:
-    return cast(
-        dict[str, Any],
-        event(workspace_id="T100", channel_id="C100", thread_id=IDENTITY.thread_id),
+    result: dict[str, Any] = event(
+        workspace_id="T100", channel_id="C100", thread_id=IDENTITY.thread_id
     )
+    return result
 
 
 def prepare(
