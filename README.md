@@ -91,6 +91,12 @@ No old repository is retired by this scaffold. Migration and archival are separa
 
 Run `python3 tools/validate.py` for all implemented structural, language, fixture, artifact and mutation checks in this repository. The same entrypoint runs on trusted `main` and `ci/*` pushes and manual qualification using disposable Strix x64 guests. Logs include the checkout SHA, image/tool identities, command results and applicable artifact checksums. Unimplemented builds and product acceptance remain explicit in `STATUS.json`; blocked acceptance workflows retain their failing conclusions. ARM64 and native macOS qualification remain pending.
 
+The separate manual `candidate-fleet-qualification.yml` retains the validation
+steps of the direct fleet workflow but uses the generic isolated Strix labels
+for a bounded candidate-image queue campaign. A queued candidate runner may
+claim any matching trusted job in this repository; the workflow is not an
+image qualification verdict. The run-specific direct workflow remains separate.
+
 ## Desired technical direction
 
 Sanitized workflow communication: this component contributes to turning authorized one-off work into
