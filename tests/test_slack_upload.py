@@ -93,6 +93,8 @@ class StoredHTTP:
             os._exit(31)
         if self.fault == "cancel:" + str(action):
             raise KeyboardInterrupt()
+        if self.fault == "cancel-secret:" + str(action):
+            raise KeyboardInterrupt("SYNTHETIC_WIRE_CANARY_82")
         if self.fault == "rate:" + str(action):
             return Response(429, (("Retry-After", "7"),), b"fixture limited")
         if action == "allocate":

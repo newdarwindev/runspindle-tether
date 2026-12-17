@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import tether.slack_ingress as ingress
 from tether.admission import Grant, Identity, Rejected, canonical
+from tether.sanitization import Sanitizer
 from tether.slack_ingress import Route, SignedSlackIngress
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -200,6 +201,22 @@ class SignedIngressTests(unittest.TestCase):
         for forbidden in [SECRET, b"synthetic request", b"v0="]:
             self.assertNotIn(forbidden, self.path.read_bytes())
         self.assertNotIn(SECRET.decode(), repr(self.app))
+
+    def test_authenticated_canary_text_stays_out_of_store_and_fresh_process(
+        self,
+    ) -> None:
+        canary = "SYNTHETIC_INGRESS_CANARY_82"
+        self.allow(text=canary)
+        self.app.admission.sanitizer = Sanitizer((canary,))
+        raw = wire(callback(text=canary))
+
+        self.assertEqual(self.app.ingest(raw, headers(raw)), "admitted")
+        self.assertNotIn(canary, "".join(self.state()))
+        self.assertNotIn(canary.encode(), self.path.read_bytes())
+
+        self.fresh_process("duplicate", text=canary, canary=canary)
+        self.assertNotIn(canary, "".join(self.state()))
+        self.assertNotIn(canary.encode(), self.path.read_bytes())
 
     def test_wrong_signature_and_raw_rewrite_never_parse_or_authorize(self) -> None:
         self.allow()
@@ -503,19 +520,23 @@ class SignedIngressTests(unittest.TestCase):
         self.reject(wire(callback()), authority=True)
         self.fresh_process("rejected")
 
-    def fresh_process(self, expected: str) -> None:
+    def fresh_process(
+        self, expected: str, *, text: str = "synthetic request", canary: str = ""
+    ) -> None:
         script = """
 import json, socket, sys
 from unittest.mock import patch
 from tests.test_slack_ingress import NOW, ROUTE, SECRET, approval, callback, headers, normalized, wire
 from tether.admission import Rejected
+from tether.sanitization import Sanitizer
 from tether.slack_ingress import SignedSlackIngress
 with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")) as net:
-    grant = approval(normalized())
+    grant = approval(normalized(text=sys.argv[3]))
     app = SignedSlackIngress(sys.argv[1], SECRET, ROUTE, lambda: NOW,
-         lambda identity, digest: grant if identity == ROUTE.identity and digest == grant.event_digest else None)
+         lambda identity, digest: grant if identity == ROUTE.identity and digest == grant.event_digest else None,
+         Sanitizer((sys.argv[4],)) if sys.argv[4] else None)
     try:
-        raw = wire(callback())
+        raw = wire(callback(text=sys.argv[3]))
         try:
             result = app.ingest(raw, headers(raw))
         except Rejected:
@@ -529,7 +550,16 @@ with patch.object(socket, "socket", side_effect=AssertionError("network forbidde
 """
         for flags in ([], ["-O"]):
             result = subprocess.run(
-                [sys.executable, *flags, "-c", script, str(self.path), expected],
+                [
+                    sys.executable,
+                    *flags,
+                    "-c",
+                    script,
+                    str(self.path),
+                    expected,
+                    text,
+                    canary,
+                ],
                 cwd=ROOT,
                 text=True,
                 capture_output=True,
@@ -538,6 +568,8 @@ with patch.object(socket, "socket", side_effect=AssertionError("network forbidde
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.strip(), expected)
+            if canary:
+                self.assertNotIn(canary, result.stdout + result.stderr)
 
     def test_admission_survives_fresh_process_and_independent_row_count(self) -> None:
         self.allow()
